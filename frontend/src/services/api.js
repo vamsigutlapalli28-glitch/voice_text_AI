@@ -1,0 +1,251 @@
+import axios from 'axios';
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+const TOKEN_STORAGE_KEY = 'voicetext_access_token';
+
+export const apiClient = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 120000,
+});
+
+export function getStoredToken() {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredToken(token) {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+apiClient.interceptors.request.use((config) => {
+  const token = getStoredToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+export async function fetchHealth() {
+  const response = await apiClient.get('/api/health');
+  return response.data;
+}
+
+export async function fetchSupportedLanguages(search = '') {
+  const params = search ? { search } : undefined;
+  const response = await apiClient.get('/api/languages', { params });
+  return response.data;
+}
+
+const AUTH_TIMEOUT_MS = 15000;
+
+export async function registerAccount({ name, email, password }) {
+  const response = await apiClient.post(
+    '/api/auth/register',
+    { name: name.trim(), email: email.trim(), password },
+    { timeout: AUTH_TIMEOUT_MS }
+  );
+  return response.data;
+}
+
+export async function loginAccount({ email, password }) {
+  const response = await apiClient.post(
+    '/api/auth/login',
+    { email: email.trim(), password },
+    { timeout: AUTH_TIMEOUT_MS }
+  );
+  return response.data;
+}
+
+export async function logoutAccount() {
+  const response = await apiClient.post('/api/auth/logout', undefined, {
+    timeout: AUTH_TIMEOUT_MS,
+  });
+  return response.data;
+}
+
+export async function fetchCurrentUser() {
+  const response = await apiClient.get('/api/auth/me', { timeout: AUTH_TIMEOUT_MS });
+  return response.data;
+}
+
+export async function updateUserSettings(payload) {
+  const response = await apiClient.patch('/api/auth/me', payload, { timeout: AUTH_TIMEOUT_MS });
+  return response.data;
+}
+
+export async function fetchDashboardStats() {
+  const response = await apiClient.get('/api/dashboard/stats');
+  return response.data;
+}
+
+export async function fetchTranscriptions({
+  search = '',
+  language = '',
+  dateFrom = '',
+  dateTo = '',
+  limit = 20,
+  offset = 0,
+} = {}) {
+  const params = { limit, offset };
+  if (search.trim()) params.search = search.trim();
+  if (language && language !== 'all') params.language = language;
+  if (dateFrom) params.date_from = dateFrom;
+  if (dateTo) params.date_to = dateTo;
+  const response = await apiClient.get('/api/transcriptions', { params });
+  return response.data;
+}
+
+export async function fetchTranscriptionDetail(id) {
+  const response = await apiClient.get(`/api/transcriptions/${id}`);
+  return response.data;
+}
+
+export async function deleteTranscription(id) {
+  const response = await apiClient.delete(`/api/transcriptions/${id}`);
+  return response.data;
+}
+
+export async function translateTranscript({
+  text,
+  sourceLanguage = 'auto',
+  targetLanguage,
+  transcriptionId = null,
+}) {
+  const payload = {
+    text,
+    source_language: sourceLanguage || 'auto',
+    target_language: targetLanguage,
+  };
+  if (transcriptionId) {
+    payload.transcription_id = transcriptionId;
+  }
+  const response = await apiClient.post('/api/translate', payload);
+  return response.data;
+}
+
+export async function transliterateText({ text, language, transcriptionId = null }) {
+  const payload = { text, language };
+  if (transcriptionId) {
+    payload.transcription_id = transcriptionId;
+  }
+  const response = await apiClient.post('/api/transliterate', payload);
+  return response.data;
+}
+
+export async function analyzeTranscript({
+  text,
+  transcriptionId = null,
+  includePunctuation = true,
+  includeSummary = true,
+  includeKeywords = true,
+}) {
+  const payload = {
+    text,
+    include_punctuation: includePunctuation,
+    include_summary: includeSummary,
+    include_keywords: includeKeywords,
+  };
+  if (transcriptionId) {
+    payload.transcription_id = transcriptionId;
+  }
+  const response = await apiClient.post('/api/analyze', payload);
+  return response.data;
+}
+
+function triggerBlobDownload(blobData, filename) {
+  const url = URL.createObjectURL(blobData);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
+
+export async function exportTranscriptDocument(payload) {
+  const response = await apiClient.post('/api/export', payload, {
+    responseType: 'blob',
+  });
+  const stem = (payload.filename || 'transcript').replace(/\.[^/.]+$/, '');
+  triggerBlobDownload(response.data, `${stem}-transcript.${payload.format}`);
+}
+
+export async function exportSavedTranscription(id, format, filename = 'transcript') {
+  const response = await apiClient.get(`/api/transcriptions/${id}/export`, {
+    params: { format },
+    responseType: 'blob',
+  });
+  const stem = (filename || 'transcript').replace(/\.[^/.]+$/, '');
+  triggerBlobDownload(response.data, `${stem}-transcript.${format}`);
+}
+
+async function postAudioTranscription(
+  endpoint,
+  { file, filename, language = 'auto', model = 'gpt-transcribe', prompt = '', onUploadProgress }
+) {
+  const formData = new FormData();
+  if (filename) {
+    formData.append('file', file, filename);
+  } else {
+    formData.append('file', file);
+  }
+  formData.append('language', language && language !== 'auto' ? language : 'auto');
+  if (model) {
+    formData.append('model', model);
+  }
+  if (prompt && prompt.trim() && model !== 'gpt-4o-transcribe-diarize') {
+    formData.append('prompt', prompt.trim());
+  }
+
+  const response = await apiClient.post(endpoint, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    onUploadProgress: (progressEvent) => {
+      if (onUploadProgress && progressEvent.total) {
+        const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+        onUploadProgress(percent);
+      }
+    },
+  });
+  return response.data;
+}
+
+export async function transcribeAudioFile(options) {
+  return postAudioTranscription('/api/transcribe', options);
+}
+
+export async function transcribeLiveAudio(options) {
+  return postAudioTranscription('/api/transcribe/live', options);
+}
+
+export function extractApiErrorMessage(error) {
+  if (!error?.response || error?.code === 'ECONNABORTED' || error?.code === 'ERR_NETWORK') {
+    return 'Unable to connect to the server. Please try again.';
+  }
+  if (error?.response?.data?.detail) {
+    const detail = error.response.data.detail;
+    if (typeof detail === 'string') {
+      return detail;
+    }
+    if (Array.isArray(detail)) {
+      return detail
+        .map((item) => (item.msg || JSON.stringify(item)).replace(/^Value error,\s*/i, ''))
+        .join(', ');
+    }
+  }
+  if (error?.message) {
+    return error.message;
+  }
+  return 'An unexpected network or server error occurred.';
+}

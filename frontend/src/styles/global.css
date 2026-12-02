@@ -1,0 +1,218 @@
+/* ==========================================================================
+   VoiceText AI — Global Styles & Design Tokens
+   Styling Decision: Centralizes dark navy, white, violet, and blue tokens as
+   CSS variables so theme adjustments and component contrast remain uniform.
+   ========================================================================== */
+
+:root {
+  /* Core Brand Palette */
+  --color-navy-950: #050914;
+  --color-navy-900: #0b1120;
+  --color-navy-800: #111a2e;
+  --color-navy-700: #1a2642;
+  --color-navy-600: #263659;
+
+  --color-violet-600: #6d28d9;
+  --color-violet-500: #7c3aed;
+  --color-violet-400: #a78bfa;
+
+  --color-blue-600: #2563eb;
+  --color-blue-500: #3b82f6;
+  --color-blue-400: #60a5fa;
+
+  --color-emerald-400: #34d399;
+  --color-white: #ffffff;
+  --color-slate-100: #f1f5f9;
+  --color-slate-300: #cbd5e1;
+  --color-slate-400: #94a3b8;
+  --color-slate-500: #64748b;
+
+  /* Semantic Surfaces & Borders */
+  --bg-primary: var(--color-navy-950);
+  --bg-secondary: rgba(11, 17, 32, 0.72);
+  --bg-card: rgba(17, 26, 46, 0.78);
+  --bg-card-hover: rgba(26, 38, 66, 0.88);
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --border-accent: rgba(124, 58, 237, 0.45);
+
+  /* Gradients */
+  --gradient-brand: linear-gradient(135deg, var(--color-violet-500), var(--color-blue-500));
+  --gradient-surface: radial-gradient(circle at 85% 10%, rgba(124, 58, 237, 0.16), transparent 42%),
+    radial-gradient(circle at 12% 75%, rgba(59, 130, 246, 0.14), transparent 44%);
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Plus Jakarta Sans', var(--font-sans);
+
+  /* Spacing & Radius */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-full: 9999px;
+  --shadow-card: 0 22px 48px -18px rgba(2, 6, 23, 0.7);
+  --transition-base: 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  --container-max: 1200px;
+}
+
+[data-theme='midnight-indigo'] {
+  --bg-primary: #09061a;
+  --bg-secondary: rgba(15, 11, 38, 0.78);
+  --bg-card: rgba(24, 19, 58, 0.8);
+  --gradient-surface: radial-gradient(circle at 80% 10%, rgba(167, 139, 250, 0.22), transparent 44%),
+    radial-gradient(circle at 10% 80%, rgba(59, 130, 246, 0.18), transparent 46%);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-primary);
+  background-image: var(--gradient-surface);
+  background-attachment: fixed;
+  color: var(--color-white);
+  line-height: 1.6;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+ul {
+  list-style: none;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.container {
+  width: 100%;
+  max-width: var(--container-max);
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+/* Reusable Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 22px;
+  border-radius: var(--radius-md);
+  font-weight: 600;
+  font-size: 0.95rem;
+  border: 1px solid transparent;
+  transition:
+    transform var(--transition-base),
+    box-shadow var(--transition-base),
+    background-color var(--transition-base),
+    border-color var(--transition-base);
+}
+
+.btn-sm {
+  padding: 9px 16px;
+  font-size: 0.875rem;
+}
+
+.btn-lg {
+  padding: 14px 26px;
+  font-size: 1rem;
+}
+
+.btn-primary {
+  background: var(--gradient-brand);
+  color: var(--color-white);
+  box-shadow: 0 10px 26px -8px rgba(124, 58, 237, 0.58);
+}
+
+.btn-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 32px -8px rgba(59, 130, 246, 0.62);
+}
+
+.btn-secondary {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--border-subtle);
+  color: var(--color-slate-100);
+}
+
+.btn-secondary:hover {
+  border-color: var(--border-accent);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* Reusable Glassmorphic SaaS Card */
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(12px);
+  transition: border-color var(--transition-base), transform var(--transition-base);
+}
+
+/* Section Layout Helpers */
+.section {
+  padding: 84px 0;
+}
+
+.section-alt {
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.section-header-center {
+  text-align: center;
+  max-width: 720px;
+  margin: 0 auto 48px;
+}
+
+.section-eyebrow {
+  display: inline-block;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-violet-400);
+  margin-bottom: 10px;
+}
+
+.section-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 3.1vw, 2.5rem);
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  margin-bottom: 14px;
+}
+
+.section-description {
+  color: var(--color-slate-300);
+  font-size: 1.04rem;
+}
+
+.accent-icon {
+  color: var(--color-violet-400);
+}

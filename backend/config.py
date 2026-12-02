@@ -1,0 +1,98 @@
+"""Application configuration loaded from backend environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import List, Set
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parent
+
+
+class Settings(BaseSettings):
+    """Typed application settings for VoiceText AI backend."""
+
+    # Application
+    app_name: str = "VoiceText AI"
+    app_version: str = "0.2.0"
+    app_env: str = "development"
+    debug: bool = True
+    host: str = "0.0.0.0"
+    port: int = 8000
+    log_level: str = "INFO"
+
+    # Security & Rate Limiting
+    secret_key: str = "replace-with-a-strong-random-secret-key"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = Field(default=60, ge=5, le=10080)
+    rate_limit_default: str = "60/minute"
+
+    # Database
+    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/voicetext_ai"
+
+    # OpenAI Online AI Configuration (backend-only; never exposed to client)
+    openai_api_key: str = ""
+    openai_transcription_model: str = "gpt-transcribe"
+    openai_diarization_model: str = "gpt-4o-transcribe-diarize"
+    openai_chat_model: str = "gpt-4o-mini"
+    openai_timeout_seconds: int = Field(default=120, ge=10, le=600)
+
+    # CORS
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    # Upload & Temporary Storage
+    max_upload_size_mb: int = Field(default=25, ge=1, le=200)
+    allowed_audio_extensions: str = "mp3,wav,m4a,flac,ogg,webm"
+    temp_upload_dir: str = "../uploads"
+    output_dir: str = "../outputs"
+
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        """Parse comma-separated CORS origins into a clean list."""
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def max_upload_size_bytes(self) -> int:
+        """Maximum allowed upload payload size in bytes."""
+        return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def allowed_extensions_set(self) -> Set[str]:
+        """Normalized lowercase set of permitted audio file extensions."""
+        return {
+            ext.strip().lower().lstrip(".")
+            for ext in self.allowed_audio_extensions.split(",")
+            if ext.strip()
+        }
+
+    @property
+    def resolved_upload_dir(self) -> Path:
+        """Absolute path to the temporary upload staging directory."""
+        path = Path(self.temp_upload_dir)
+        return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+
+    @property
+    def resolved_output_dir(self) -> Path:
+        """Absolute path to the generated export directory."""
+        path = Path(self.output_dir)
+        return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+
+    @property
+    def openai_configured(self) -> bool:
+        """Return True if a non-placeholder OpenAI API key is configured."""
+        key = (self.openai_api_key or "").strip()
+        return bool(key) and key != "your-openai-api-key-here"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached Settings instance."""
+    return Settings()

@@ -1,0 +1,46 @@
+# Render Blueprint for VoiceText AI Backend + Managed PostgreSQL
+# Import this repository in Render Dashboard -> Blueprints to deploy backend + database.
+
+databases:
+  - name: voicetext-ai-db
+    databaseName: voicetext_ai
+    user: voicetext_user
+    plan: free
+
+services:
+  - type: web
+    name: voicetext-ai-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: SECRET_KEY
+        generateValue: true
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "60"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: voicetext-ai-db
+          property: connectionString
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_TRANSCRIPTION_MODEL
+        value: gpt-transcribe
+      - key: OPENAI_DIARIZATION_MODEL
+        value: gpt-4o-transcribe-diarize
+      - key: OPENAI_CHAT_MODEL
+        value: gpt-4o-mini
+      - key: CORS_ORIGINS
+        sync: false
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "25"
