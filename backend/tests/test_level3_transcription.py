@@ -13,13 +13,16 @@ import httpx
 from api.transcription import get_client_factory
 from config import Settings, get_settings
 from main import app
+from services.audio_service import StagedAudioFile
 from services.gemini_service import (
-    GEMINI_API_VERSION,
+    DEFAULT_GEMINI_API_VERSION,
+    INLINE_AUDIO_THRESHOLD_BYTES,
     create_gemini_client,
-    generate_gemini_audio_json,
+    generate_gemini_audio_transcription,
     generate_gemini_json,
     generate_gemini_text,
 )
+from services.transcription_service import transcribe_audio_file
 
 
 def _make_wav_bytes(duration_seconds: float = 0.5, sample_rate: int = 8000) -> bytes:
@@ -315,7 +318,7 @@ def test_gemini_error_mapping_and_cleanup(tmp_path: Path) -> None:
 
 
 def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
-    """Verify google-genai SDK serializes valid REST requests for gemini-3.5-transcribe and gemini-3.8-flash."""
+    """Verify v1beta REST serialization, two-stage transcribe->flash flow, and 400 audio-only fallback."""
     captured_requests = []
 
     def mock_handler(request: httpx.Request) -> httpx.Response:
@@ -323,16 +326,17 @@ def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
         captured_requests.append({"method": request.method, "path": request.url.path, "body": body})
 
         if "gemini-3.5-transcribe" in request.url.path:
-            reply_text = json.dumps(
-                {
-                    "transcript_text": "Wire request verified.",
-                    "detected_language_code": "en",
-                    "duration_seconds": 0.5,
-                    "segments": [{"start": 0.0, "end": 0.5, "speaker": "A", "text": "Wire request verified."}],
-                }
-            )
+            # Verify developer/system instructions and JSON mode are NEVER sent to gemini-3.5-transcribe
+            assert "systemInstruction" not in body
+            gen_cfg = body.get("generationConfig", {})
+            assert "responseMimeType" not in gen_cfg
+            assert "responseSchema" not in gen_cfg
+            reply_text = "Wire request verified cleanly."
         elif body.get("generationConfig", {}).get("responseMimeType") == "application/json":
-            reply_text = json.dumps({"summary": "Clean summary", "keywords": ["gemini"]})
+            if "Summarize" in str(body):
+                reply_text = json.dumps({"summary": "Clean summary", "keywords": ["gemini"]})
+            else:
+                reply_text = json.dumps({"detected_language_code": "en", "segments": []})
         else:
             reply_text = "Namaste wire check."
 
@@ -352,12 +356,14 @@ def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
 
     settings = Settings(
         gemini_api_key="AIzaSyTestWireStructureKey000",
+        gemini_api_version="v1beta",
         gemini_transcribe_model="gemini-3.5-transcribe",
         gemini_model="gemini-3.8-flash",
+        gemini_retry_backoff_seconds=0.0,
     )
 
     default_client = create_gemini_client(settings)
-    assert default_client._api_client._http_options.api_version == GEMINI_API_VERSION
+    assert default_client._api_client._http_options.api_version == DEFAULT_GEMINI_API_VERSION
     assert default_client._api_client._http_options.api_version == "v1beta"
 
     transport = httpx.MockTransport(mock_handler)
@@ -368,14 +374,18 @@ def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
     audio_bytes = _make_wav_bytes(0.5)
     audio_file.write_bytes(audio_bytes)
 
-    parsed_audio, _ = generate_gemini_audio_json(
-        settings=settings,
-        model=settings.gemini_transcribe_model,
-        audio_path=audio_file,
-        mime_type="audio/wav",
+    staged = StagedAudioFile(
+        temp_path=audio_file,
+        original_filename="wire_sample.wav",
+        extension="wav",
         file_size_bytes=len(audio_bytes),
-        system_instruction="Transcribe accurately.",
-        prompt_text="Return JSON.",
+        duration_seconds=0.5,
+    )
+    tx_resp = transcribe_audio_file(
+        staged_audio=staged,
+        settings=settings,
+        language="auto",
+        model="gemini-3.5-transcribe",
         client_factory=lambda _s: real_sdk_client,
     )
     parsed_json = generate_gemini_json(
@@ -393,32 +403,188 @@ def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
         client_factory=lambda _s: real_sdk_client,
     )
 
-    sdk_httpx.close()
-
-    assert parsed_audio["transcript_text"] == "Wire request verified."
+    assert tx_resp.transcript_text == "Wire request verified cleanly."
+    assert tx_resp.detected_language == "en"
+    assert tx_resp.selected_model == "gemini-3.5-transcribe"
     assert parsed_json == {"summary": "Clean summary", "keywords": ["gemini"]}
     assert translated_text == "Namaste wire check."
 
-    assert len(captured_requests) == 3
+    assert len(captured_requests) == 4
     for req in captured_requests:
         assert req["path"].startswith("/v1beta/")
         assert not req["path"].startswith("/v1/")
 
-    audio_req, json_req, text_req = captured_requests
+    audio_req, struct_req, json_req, text_req = captured_requests
     assert audio_req["method"] == "POST"
     assert audio_req["path"] == "/v1beta/models/gemini-3.5-transcribe:generateContent"
+    assert "systemInstruction" not in audio_req["body"]
     audio_parts = audio_req["body"]["contents"][0]["parts"]
     assert any(
         "inlineData" in part
         and (part["inlineData"].get("mimeType") or part["inlineData"].get("mime_type")) == "audio/wav"
         for part in audio_parts
     )
-    assert audio_req["body"]["generationConfig"]["responseMimeType"] == "application/json"
 
-    assert json_req["method"] == "POST"
+    assert struct_req["path"] == "/v1beta/models/gemini-3.8-flash:generateContent"
+    assert "systemInstruction" in struct_req["body"]
+    assert struct_req["body"]["generationConfig"]["responseMimeType"] == "application/json"
     assert json_req["path"] == "/v1beta/models/gemini-3.8-flash:generateContent"
-    assert json_req["body"]["generationConfig"]["responseMimeType"] == "application/json"
-
-    assert text_req["method"] == "POST"
     assert text_req["path"] == "/v1beta/models/gemini-3.8-flash:generateContent"
-    assert "systemInstruction" in text_req["body"]
+
+    # Verify automatic 400 audio-only fallback if transcribe rejects auxiliary text part
+    fallback_requests = []
+
+    def fallback_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        fallback_requests.append(body)
+        parts = body["contents"][0]["parts"]
+        if any("text" in p for p in parts):
+            return httpx.Response(
+                400,
+                json={"error": {"code": 400, "message": "Text parts not supported", "status": "INVALID_ARGUMENT"}},
+            )
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"role": "model", "parts": [{"text": "Audio-only fallback ok."}]}}]},
+        )
+
+    fb_httpx = httpx.Client(transport=httpx.MockTransport(fallback_handler))
+    fb_client = create_gemini_client(settings, http_client=fb_httpx)
+    fb_result = generate_gemini_audio_transcription(
+        settings=settings,
+        model="gemini-3.5-transcribe",
+        audio_path=audio_file,
+        mime_type="audio/wav",
+        file_size_bytes=len(audio_bytes),
+        user_prompt="Transcribe verbatim.",
+        client_factory=lambda _s: fb_client,
+    )
+    fb_httpx.close()
+    sdk_httpx.close()
+
+    assert fb_result.text == "Audio-only fallback ok."
+    assert len(fallback_requests) == 2
+    assert len(fallback_requests[1]["contents"][0]["parts"]) == 1
+    assert "inlineData" in fallback_requests[1]["contents"][0]["parts"][0]
+
+
+def test_error_classification_retries_special_parts_and_files_cleanup(tmp_path: Path) -> None:
+    """Verify retry/no-retry rules, 404/400/429/422 handling, audio_transcription parts, and Files API cleanup."""
+    settings = Settings(
+        gemini_api_key="AIzaSyTestRetrySecretKey00",
+        gemini_max_retries=2,
+        gemini_retry_backoff_seconds=0.0,
+    )
+    audio_file = tmp_path / "sample.wav"
+    audio_bytes = _make_wav_bytes(0.5)
+    audio_file.write_bytes(audio_bytes)
+    staged = StagedAudioFile(
+        temp_path=audio_file,
+        original_filename="sample.wav",
+        extension="wav",
+        file_size_bytes=len(audio_bytes),
+        duration_seconds=0.5,
+    )
+
+    # 1. Permanent errors (400 / 403 / 404) must NOT retry
+    for status_code, msg, err_status, expected_http in (
+        (400, "Developer instruction is not enabled for this model", "INVALID_ARGUMENT", 400),
+        (403, "API_KEY_INVALID", "PERMISSION_DENIED", 502),
+        (404, "Model not found", "NOT_FOUND", 502),
+    ):
+        attempts = {"count": 0}
+
+        def fail_perm(**_kw):
+            attempts["count"] += 1
+            raise genai_errors.ClientError(status_code, {"error": {"message": msg, "status": err_status}})
+
+        perm_client = SimpleNamespace(models=SimpleNamespace(generate_content=fail_perm), files=_FakeGeminiFiles())
+        try:
+            generate_gemini_text(
+                settings=settings,
+                model="gemini-3.8-flash",
+                system_instruction="test",
+                user_prompt="hi",
+                client_factory=lambda _s: perm_client,
+            )
+            assert False, "Expected HTTPException"
+        except Exception as exc:
+            assert getattr(exc, "status_code", None) == expected_http
+            assert settings.gemini_api_key not in str(getattr(exc, "detail", ""))
+        assert attempts["count"] == 1
+
+    # 2. Retryable 503 succeeds on 2nd attempt
+    retry_attempts = {"count": 0}
+
+    def recover_after_503(**_kw):
+        retry_attempts["count"] += 1
+        if retry_attempts["count"] == 1:
+            raise genai_errors.ServerError(503, {"error": {"message": "Overloaded", "status": "UNAVAILABLE"}})
+        return SimpleNamespace(text="Recovered text")
+
+    retry_client = SimpleNamespace(models=SimpleNamespace(generate_content=recover_after_503), files=_FakeGeminiFiles())
+    recovered = generate_gemini_text(
+        settings=settings,
+        model="gemini-3.8-flash",
+        system_instruction="test",
+        user_prompt="hi",
+        client_factory=lambda _s: retry_client,
+    )
+    assert recovered == "Recovered text"
+    assert retry_attempts["count"] == 2
+
+    # 3. Empty transcription raises HTTP 422
+    empty_client = _FakeGeminiClient(lambda _kw: SimpleNamespace(text="   "))
+    try:
+        transcribe_audio_file(
+            staged_audio=staged,
+            settings=settings,
+            language="en",
+            client_factory=lambda _s: empty_client,
+        )
+        assert False, "Expected 422 on empty transcription"
+    except Exception as exc:
+        assert getattr(exc, "status_code", None) == 422
+
+    # 4. Specialized part.audio_transcription parsing + large file upload cleanup
+    audio_tx_part = SimpleNamespace(
+        text=None,
+        audio_transcription=SimpleNamespace(
+            text="నేను బాగున్నాను",
+            language_code="te-IN",
+            speaker_label="spk_1",
+            start_offset="0.5s",
+            end_offset="2.0s",
+        ),
+    )
+    files_tracker = _FakeGeminiFiles()
+    files_tracker.get = lambda name: SimpleNamespace(name=name, state=SimpleNamespace(name="ACTIVE"))
+    large_client = SimpleNamespace(
+        models=SimpleNamespace(
+            generate_content=lambda **_kw: SimpleNamespace(
+                text=None,
+                candidates=[SimpleNamespace(content=SimpleNamespace(parts=[audio_tx_part]))],
+            )
+        ),
+        files=files_tracker,
+    )
+    large_staged = StagedAudioFile(
+        temp_path=audio_file,
+        original_filename="large_telugu.wav",
+        extension="wav",
+        file_size_bytes=INLINE_AUDIO_THRESHOLD_BYTES + 1024,
+        duration_seconds=120.0,
+    )
+    large_res = transcribe_audio_file(
+        staged_audio=large_staged,
+        settings=settings,
+        language="auto",
+        client_factory=lambda _s: large_client,
+    )
+    assert large_res.transcript_text == "నేను బాగున్నాను"
+    assert large_res.detected_language == "te"
+    assert large_res.segments[0].speaker == "spk_1"
+    assert large_res.segments[0].start == 0.5
+    assert large_res.segments[0].end == 2.0
+    assert len(files_tracker.uploaded) == 1
+    assert len(files_tracker.deleted) == 1

@@ -1,9 +1,13 @@
-"""Reusable Google Gemini Gen AI client, audio helper, and error mapping service."""
+"""Reusable Google Gemini Gen AI client, audio helper, retry policy, and error mapping service."""
 
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+import uuid
 
 from fastapi import HTTPException, status
 from google import genai
@@ -17,8 +21,12 @@ logger = logging.getLogger("voicetext_ai.gemini")
 
 GeminiClientFactory = Callable[[Settings], Any]
 
-GEMINI_API_VERSION = "v1beta"
+DEFAULT_GEMINI_API_VERSION = "v1beta"
 INLINE_AUDIO_THRESHOLD_BYTES = 18 * 1024 * 1024  # 18 MiB inline limit; larger files use Files API
+FILE_PROCESSING_MAX_POLLS = 10
+FILE_PROCESSING_POLL_INTERVAL_SECONDS = 1.0
+
+_correlation_id_ctx: ContextVar[str] = ContextVar("voicetext_correlation_id", default="")
 
 AUDIO_MIME_BY_EXTENSION: Dict[str, str] = {
     "mp3": "audio/mp3",
@@ -30,14 +38,40 @@ AUDIO_MIME_BY_EXTENSION: Dict[str, str] = {
 }
 
 
+@dataclass
+class ExtractedAudioResult:
+    """Normalized output extracted from a Gemini audio transcription response."""
+
+    text: str
+    language_code: Optional[str] = None
+    segments: List[Dict[str, Any]] = field(default_factory=list)
+    usage: Optional[Dict[str, Any]] = None
+
+
+def set_correlation_id(correlation_id: str) -> Any:
+    """Bind a request correlation ID to the active context and return the reset token."""
+    return _correlation_id_ctx.set(correlation_id)
+
+
+def reset_correlation_id(token: Any) -> None:
+    """Reset the correlation ID context variable."""
+    _correlation_id_ctx.reset(token)
+
+
+def get_correlation_id() -> str:
+    """Return active request correlation ID or generate a short ID for service calls."""
+    existing = _correlation_id_ctx.get()
+    return existing or uuid.uuid4().hex[:12]
+
+
 def create_gemini_client(
     settings: Settings,
     *,
     http_client: Optional[httpx.Client] = None,
 ) -> genai.Client:
-    """Instantiate an authenticated Google Gen AI SDK client using the v1beta endpoint."""
+    """Instantiate an authenticated Google Gen AI SDK client using configured API version."""
     http_options_kwargs: Dict[str, Any] = {
-        "api_version": GEMINI_API_VERSION,
+        "api_version": settings.effective_api_version,
         "timeout": int(settings.gemini_timeout_seconds) * 1000,
     }
     if http_client is not None:
@@ -56,7 +90,7 @@ def ensure_gemini_configured(settings: Settings) -> None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
                 "Gemini API key is not configured on the backend. "
-                "Configure GEMINI_API_KEY in backend/.env to enable online AI processing."
+                "Configure GEMINI_API_KEY in Render or backend/.env to enable online AI processing."
             ),
         )
 
@@ -73,80 +107,310 @@ def resolve_audio_mime_type(extension: str) -> str:
     return mime
 
 
-def _map_gemini_exception(exc: Exception, operation: str) -> HTTPException:
-    """Translate Google Gen AI SDK and transport errors into safe HTTP exceptions."""
+def _is_retryable_exception(exc: Exception) -> bool:
+    """Return True only for transient rate-limit, server, or transport failures."""
     if isinstance(exc, genai_errors.APIError):
         code = int(getattr(exc, "code", 0) or 0)
-        message = (getattr(exc, "message", None) or str(exc) or "").strip()
-        if code in {401, 403}:
-            logger.error("Gemini authentication/permission error during %s (code=%s).", operation, code)
+        return code in {429, 500, 502, 503, 504}
+    return isinstance(
+        exc,
+        (httpx.TimeoutException, TimeoutError, httpx.ConnectError, httpx.NetworkError, ConnectionError),
+    )
+
+
+def map_gemini_exception(
+    exc: Exception,
+    operation: str,
+    *,
+    model: Optional[str] = None,
+    api_version: str = DEFAULT_GEMINI_API_VERSION,
+    correlation_id: Optional[str] = None,
+) -> HTTPException:
+    """Translate Google Gen AI SDK and transport errors into safe, actionable HTTP exceptions."""
+    cid = correlation_id or get_correlation_id()
+    model_label = model or "unknown"
+
+    if isinstance(exc, HTTPException):
+        return exc
+
+    if isinstance(exc, genai_errors.APIError):
+        code = int(getattr(exc, "code", 0) or 0)
+        raw_message = (getattr(exc, "message", None) or "").strip()
+        lower_msg = raw_message.lower()
+
+        if code in {401, 403} or "api_key_invalid" in lower_msg or "api key not valid" in lower_msg:
+            logger.error(
+                "Gemini auth error | cid=%s | op=%s | model=%s | code=%s",
+                cid,
+                operation,
+                model_label,
+                code,
+            )
             return HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Upstream Gemini API rejected the configured credentials or permissions.",
+                detail="Upstream Gemini API rejected the configured API key or permissions.",
             )
+
+        if code == 404 or "not_found" in lower_msg or "is not found for api version" in lower_msg:
+            logger.error(
+                "Gemini model/endpoint not found | cid=%s | op=%s | model=%s | api=%s | code=%s",
+                cid,
+                operation,
+                model_label,
+                api_version,
+                code,
+            )
+            return HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Configured Gemini model '{model_label}' is unavailable on API version {api_version}.",
+            )
+
         if code == 429:
-            logger.warning("Gemini rate limit reached during %s.", operation)
+            logger.warning(
+                "Gemini rate/quota limit | cid=%s | op=%s | model=%s",
+                cid,
+                operation,
+                model_label,
+            )
+            if "quota" in lower_msg and "exceeded your current quota" in lower_msg:
+                return HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Online Gemini API quota has been exhausted. Please check billing or try later.",
+                )
             return HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Online Gemini AI rate limit reached. Please try again shortly.",
             )
+
         if code == 400:
-            logger.warning("Gemini rejected request during %s (code=400).", operation)
+            logger.warning(
+                "Gemini 400 validation failure | cid=%s | op=%s | model=%s | kind=%s",
+                cid,
+                operation,
+                model_label,
+                "developer_instruction" if "developer instruction" in lower_msg else "invalid_argument",
+            )
+            if "developer instruction" in lower_msg or "system instruction" in lower_msg:
+                return HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Gemini model '{model_label}' does not support system/developer instructions for this operation.",
+                )
+            if "response_mime_type" in lower_msg or "response_schema" in lower_msg or "json mode" in lower_msg:
+                return HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Gemini model '{model_label}' does not support structured JSON output for this operation.",
+                )
+            if "api key" in lower_msg:
+                return HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Upstream Gemini API rejected the configured API key.",
+                )
             return HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Gemini AI rejected the request: {message or 'invalid input or unsupported media.'}",
+                detail="Gemini AI rejected the audio or request input. Please check the file format and try again.",
             )
+
         if code in {408, 504}:
-            logger.warning("Gemini request timed out during %s (code=%s).", operation, code)
+            logger.warning("Gemini timeout | cid=%s | op=%s | model=%s | code=%s", cid, operation, model_label, code)
             return HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                detail="Online Gemini AI request timed out.",
+                detail="Online Gemini AI request timed out. Please try again with a shorter clip.",
             )
-        logger.error("Gemini API error during %s (code=%s).", operation, code)
+
+        logger.error("Gemini upstream API error | cid=%s | op=%s | model=%s | code=%s", cid, operation, model_label, code)
         return HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream online Gemini AI service error.",
+            detail="Online Gemini AI service is temporarily unavailable. Please try again shortly.",
         )
 
     if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
-        logger.warning("Gemini transport timeout during %s.", operation)
+        logger.warning("Gemini transport timeout | cid=%s | op=%s | model=%s", cid, operation, model_label)
         return HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Online Gemini AI request timed out.",
+            detail="Online Gemini AI request timed out. Please try again shortly.",
         )
 
     if isinstance(exc, (httpx.ConnectError, httpx.NetworkError, ConnectionError, OSError)):
-        logger.error("Unable to reach Gemini API during %s: %s", operation, type(exc).__name__)
+        logger.error(
+            "Gemini network failure | cid=%s | op=%s | model=%s | type=%s",
+            cid,
+            operation,
+            model_label,
+            type(exc).__name__,
+        )
         return HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Unable to reach the online Gemini AI provider.",
+            detail="Unable to reach the online Gemini AI provider due to a network error.",
         )
 
-    logger.error("Unexpected Gemini error during %s: %s", operation, type(exc).__name__)
+    logger.error(
+        "Unexpected Gemini error | cid=%s | op=%s | model=%s | type=%s",
+        cid,
+        operation,
+        model_label,
+        type(exc).__name__,
+    )
     return HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
         detail="Upstream online Gemini AI service error.",
     )
 
 
+def _call_with_retry(
+    fn: Callable[[], Any],
+    *,
+    settings: Settings,
+    operation: str,
+    model: str,
+    correlation_id: str,
+) -> Any:
+    """Invoke a Gemini SDK call with bounded exponential backoff on retryable errors only."""
+    max_retries = max(0, int(getattr(settings, "gemini_max_retries", 2)))
+    base_delay = max(0.0, float(getattr(settings, "gemini_retry_backoff_seconds", 0.5)))
+
+    for attempt in range(max_retries + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt < max_retries and _is_retryable_exception(exc):
+                delay = min(4.0, base_delay * (2 ** attempt))
+                logger.warning(
+                    "Retrying Gemini call | cid=%s | op=%s | model=%s | attempt=%d/%d | delay=%.2fs | err=%s",
+                    correlation_id,
+                    operation,
+                    model,
+                    attempt + 1,
+                    max_retries + 1,
+                    delay,
+                    type(exc).__name__,
+                )
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            raise map_gemini_exception(
+                exc,
+                operation,
+                model=model,
+                api_version=settings.effective_api_version,
+                correlation_id=correlation_id,
+            ) from exc
+
+
+def _parse_offset_seconds(raw_offset: Any) -> Optional[float]:
+    """Convert protobuf Duration strings like '1.25s' or numbers into float seconds."""
+    if raw_offset is None:
+        return None
+    if isinstance(raw_offset, (int, float)):
+        return round(float(raw_offset), 3)
+    if isinstance(raw_offset, str):
+        cleaned = raw_offset.strip().rstrip("s")
+        try:
+            return round(float(cleaned), 3)
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_usage_metadata(response: Any) -> Optional[Dict[str, Any]]:
+    """Safely convert Gemini response usage_metadata into a plain dictionary."""
+    usage_meta = getattr(response, "usage_metadata", None)
+    if usage_meta is None:
+        return None
+    if isinstance(usage_meta, dict):
+        return usage_meta
+    model_dump = getattr(usage_meta, "model_dump", None)
+    if callable(model_dump):
+        return model_dump(exclude_none=True)
+    return None
+
+
 def _extract_response_text(response: Any) -> str:
-    """Safely extract text output from a Gemini GenerateContentResponse."""
+    """Safely extract text output from standard or specialized transcription response parts."""
     text = getattr(response, "text", None)
     if isinstance(text, str) and text.strip():
         return text.strip()
+
+    collected: List[str] = []
+    candidates = getattr(response, "candidates", None) or []
+    for candidate in candidates:
+        content = getattr(candidate, "content", None)
+        parts = getattr(content, "parts", None) or []
+        for part in parts:
+            part_text = getattr(part, "text", None)
+            if isinstance(part_text, str) and part_text.strip():
+                collected.append(part_text.strip())
+                continue
+            audio_tx = getattr(part, "audio_transcription", None)
+            if audio_tx is not None:
+                tx_text = (
+                    audio_tx.get("text")
+                    if isinstance(audio_tx, dict)
+                    else getattr(audio_tx, "text", None)
+                )
+                if isinstance(tx_text, str) and tx_text.strip():
+                    collected.append(tx_text.strip())
+    return " ".join(collected).strip()
+
+
+def extract_transcription_output(response: Any) -> ExtractedAudioResult:
+    """Extract text, optional native audio_transcription segments/language, and usage metadata."""
+    text_parts: List[str] = []
+    segments: List[Dict[str, Any]] = []
+    detected_lang: Optional[str] = None
 
     candidates = getattr(response, "candidates", None) or []
     for candidate in candidates:
         content = getattr(candidate, "content", None)
         parts = getattr(content, "parts", None) or []
-        collected = [getattr(p, "text", "") for p in parts if isinstance(getattr(p, "text", None), str)]
-        joined = "".join(collected).strip()
-        if joined:
-            return joined
-    return ""
+        for part in parts:
+            audio_tx = getattr(part, "audio_transcription", None)
+            if audio_tx is not None:
+                get_field = (
+                    (lambda obj, k: obj.get(k))
+                    if isinstance(audio_tx, dict)
+                    else (lambda obj, k: getattr(obj, k, None))
+                )
+                tx_text = get_field(audio_tx, "text")
+                tx_lang = get_field(audio_tx, "language_code")
+                tx_speaker = get_field(audio_tx, "speaker_label")
+                tx_start = _parse_offset_seconds(get_field(audio_tx, "start_offset"))
+                tx_end = _parse_offset_seconds(get_field(audio_tx, "end_offset"))
+
+                if not detected_lang and isinstance(tx_lang, str) and tx_lang.strip():
+                    detected_lang = tx_lang.strip().split("-")[0].lower()
+
+                if isinstance(tx_text, str) and tx_text.strip():
+                    cleaned_tx = tx_text.strip()
+                    text_parts.append(cleaned_tx)
+                    segments.append(
+                        {
+                            "start": tx_start,
+                            "end": tx_end,
+                            "speaker": str(tx_speaker).strip() if tx_speaker else None,
+                            "text": cleaned_tx,
+                        }
+                    )
+                continue
+
+            part_text = getattr(part, "text", None)
+            if isinstance(part_text, str) and part_text.strip():
+                text_parts.append(part_text.strip())
+
+    combined_text = " ".join(text_parts).strip()
+    if not combined_text:
+        raw_top_text = getattr(response, "text", None)
+        if isinstance(raw_top_text, str):
+            combined_text = raw_top_text.strip()
+
+    return ExtractedAudioResult(
+        text=combined_text,
+        language_code=detected_lang,
+        segments=segments,
+        usage=_extract_usage_metadata(response),
+    )
 
 
-def _parse_json_payload(raw_text: str, operation: str) -> Dict[str, Any]:
+def _parse_json_payload(raw_text: str, operation: str, correlation_id: str) -> Dict[str, Any]:
     """Parse JSON returned by Gemini, stripping accidental markdown code fences if present."""
     cleaned = (raw_text or "").strip()
     if cleaned.startswith("```"):
@@ -160,10 +424,15 @@ def _parse_json_payload(raw_text: str, operation: str) -> Dict[str, Any]:
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError as exc:
-        logger.warning("Gemini returned non-JSON payload for %s: %s", operation, exc)
+        logger.warning(
+            "Gemini returned non-JSON payload | cid=%s | op=%s | err=%s",
+            correlation_id,
+            operation,
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Online Gemini AI returned an invalid structured response.",
+            detail="Online Gemini AI returned an unexpected response format.",
         ) from exc
 
     if not isinstance(parsed, dict):
@@ -172,6 +441,79 @@ def _parse_json_payload(raw_text: str, operation: str) -> Dict[str, Any]:
             detail="Online Gemini AI returned an unexpected response structure.",
         )
     return parsed
+
+
+def _wait_for_uploaded_file_active(
+    client: Any,
+    uploaded_file: Any,
+    *,
+    correlation_id: str,
+) -> None:
+    """Poll Gemini Files API briefly if an uploaded file starts in PROCESSING state."""
+    remote_name = getattr(uploaded_file, "name", None)
+    files_api = getattr(client, "files", None)
+    get_fn = getattr(files_api, "get", None)
+    if not remote_name or not callable(get_fn):
+        return
+
+    current = uploaded_file
+    for _ in range(FILE_PROCESSING_MAX_POLLS):
+        state_obj = getattr(current, "state", None)
+        state_name = str(getattr(state_obj, "name", state_obj) or "").upper()
+        if state_name in {"", "ACTIVE", "STATE_UNSPECIFIED"}:
+            return
+        if "FAILED" in state_name:
+            logger.error("Gemini Files API rejected uploaded file | cid=%s | state=%s", correlation_id, state_name)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Gemini could not process the uploaded audio file format.",
+            )
+        time.sleep(FILE_PROCESSING_POLL_INTERVAL_SECONDS)
+        current = get_fn(name=remote_name)
+
+
+def _prepare_audio_part(
+    *,
+    client: Any,
+    audio_path: Path,
+    mime_type: str,
+    file_size_bytes: int,
+    settings: Settings,
+    model: str,
+    operation: str,
+    correlation_id: str,
+) -> Tuple[Any, Optional[Any]]:
+    """Build inline Part or upload large audio via Files API with active-state verification."""
+    if file_size_bytes <= INLINE_AUDIO_THRESHOLD_BYTES:
+        audio_bytes = audio_path.read_bytes()
+        return types.Part.from_bytes(data=audio_bytes, mime_type=mime_type), None
+
+    uploaded_file = _call_with_retry(
+        lambda: client.files.upload(file=str(audio_path), config={"mime_type": mime_type}),
+        settings=settings,
+        operation=f"{operation}.file_upload",
+        model=model,
+        correlation_id=correlation_id,
+    )
+    _wait_for_uploaded_file_active(client, uploaded_file, correlation_id=correlation_id)
+    return uploaded_file, uploaded_file
+
+
+def _cleanup_remote_file(client: Any, uploaded_file: Any, correlation_id: str) -> None:
+    """Best-effort deletion of remote Gemini Files API upload."""
+    if uploaded_file is None:
+        return
+    remote_name = getattr(uploaded_file, "name", None)
+    if not remote_name:
+        return
+    try:
+        client.files.delete(name=remote_name)
+    except Exception as cleanup_exc:
+        logger.warning(
+            "Failed to delete temporary Gemini remote file | cid=%s | err=%s",
+            correlation_id,
+            type(cleanup_exc).__name__,
+        )
 
 
 def generate_gemini_text(
@@ -184,21 +526,22 @@ def generate_gemini_text(
     operation: str = "text_generation",
     client_factory: GeminiClientFactory = create_gemini_client,
 ) -> str:
-    """Run a text-only Gemini generate_content call with unified error handling."""
+    """Run a text-only Gemini generate_content call with retry and unified error mapping."""
     ensure_gemini_configured(settings)
+    cid = get_correlation_id()
     client = client_factory(settings)
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
         temperature=temperature,
     )
-    try:
-        response = client.models.generate_content(
-            model=model,
-            contents=user_prompt,
-            config=config,
-        )
-    except Exception as exc:
-        raise _map_gemini_exception(exc, operation) from exc
+
+    response = _call_with_retry(
+        lambda: client.models.generate_content(model=model, contents=user_prompt, config=config),
+        settings=settings,
+        operation=operation,
+        model=model,
+        correlation_id=cid,
+    )
 
     text = _extract_response_text(response)
     if not text:
@@ -220,8 +563,9 @@ def generate_gemini_json(
     operation: str = "structured_generation",
     client_factory: GeminiClientFactory = create_gemini_client,
 ) -> Dict[str, Any]:
-    """Run a JSON-mode Gemini generate_content call and return a parsed dict."""
+    """Run a JSON-mode Gemini generate_content call for compatible text models and return dict."""
     ensure_gemini_configured(settings)
+    cid = get_correlation_id()
     client = client_factory(settings)
     config_kwargs: Dict[str, Any] = {
         "system_instruction": system_instruction,
@@ -230,18 +574,92 @@ def generate_gemini_json(
     }
     if response_schema is not None:
         config_kwargs["response_schema"] = response_schema
+    config = types.GenerateContentConfig(**config_kwargs)
 
-    try:
-        response = client.models.generate_content(
-            model=model,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(**config_kwargs),
-        )
-    except Exception as exc:
-        raise _map_gemini_exception(exc, operation) from exc
+    response = _call_with_retry(
+        lambda: client.models.generate_content(model=model, contents=user_prompt, config=config),
+        settings=settings,
+        operation=operation,
+        model=model,
+        correlation_id=cid,
+    )
 
     raw_text = _extract_response_text(response)
-    return _parse_json_payload(raw_text, operation)
+    return _parse_json_payload(raw_text, operation, cid)
+
+
+def generate_gemini_audio_transcription(
+    *,
+    settings: Settings,
+    model: str,
+    audio_path: Path,
+    mime_type: str,
+    file_size_bytes: int,
+    user_prompt: Optional[str] = None,
+    operation: str = "audio_transcription",
+    client_factory: GeminiClientFactory = create_gemini_client,
+) -> ExtractedAudioResult:
+    """
+    Transcribe audio with a dedicated transcription model (e.g. gemini-3.5-transcribe).
+
+    Never sends system/developer instructions or JSON schema configuration. Sends user-content
+    instructions alongside audio and automatically falls back to audio-only contents if the
+    transcription model rejects mixed text+audio input with HTTP 400 INVALID_ARGUMENT.
+    """
+    ensure_gemini_configured(settings)
+    cid = get_correlation_id()
+    client = client_factory(settings)
+
+    uploaded_file: Any = None
+    try:
+        audio_part, uploaded_file = _prepare_audio_part(
+            client=client,
+            audio_path=audio_path,
+            mime_type=mime_type,
+            file_size_bytes=file_size_bytes,
+            settings=settings,
+            model=model,
+            operation=operation,
+            correlation_id=cid,
+        )
+
+        contents: List[Any] = [user_prompt, audio_part] if user_prompt else [audio_part]
+        try:
+            response = _call_with_retry(
+                lambda: client.models.generate_content(model=model, contents=contents),
+                settings=settings,
+                operation=operation,
+                model=model,
+                correlation_id=cid,
+            )
+        except HTTPException as exc:
+            # Dedicated transcription models may reject auxiliary text parts inside contents.
+            # Retry once with pure audio contents before surfacing the 400 error.
+            if user_prompt and exc.status_code == status.HTTP_400_BAD_REQUEST:
+                logger.info(
+                    "Retrying audio transcription with audio-only contents | cid=%s | model=%s",
+                    cid,
+                    model,
+                )
+                response = _call_with_retry(
+                    lambda: client.models.generate_content(model=model, contents=[audio_part]),
+                    settings=settings,
+                    operation=f"{operation}.audio_only_fallback",
+                    model=model,
+                    correlation_id=cid,
+                )
+            else:
+                raise
+    finally:
+        _cleanup_remote_file(client, uploaded_file, cid)
+
+    extracted = extract_transcription_output(response)
+    if not extracted.text:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="No speech could be transcribed from this audio recording (empty transcription).",
+        )
+    return extracted
 
 
 def generate_gemini_audio_json(
@@ -254,16 +672,15 @@ def generate_gemini_audio_json(
     system_instruction: str,
     prompt_text: str,
     response_schema: Optional[Any] = None,
-    operation: str = "audio_transcription",
+    operation: str = "audio_transcription_json",
     client_factory: GeminiClientFactory = create_gemini_client,
-) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
     """
-    Transcribe/analyze an audio file with Gemini using inline bytes or the Gemini Files API.
-
-    Files uploaded to the Gemini Files API are automatically deleted in a finally block.
-    Returns (parsed_json_dict, usage_metadata_dict_or_none).
+    Run structured audio analysis/transcription for multimodal Flash models (e.g. gemini-3.8-flash)
+    that natively support system_instruction and JSON response schemas.
     """
     ensure_gemini_configured(settings)
+    cid = get_correlation_id()
     client = client_factory(settings)
 
     config_kwargs: Dict[str, Any] = {
@@ -277,43 +694,30 @@ def generate_gemini_audio_json(
 
     uploaded_file: Any = None
     try:
-        if file_size_bytes <= INLINE_AUDIO_THRESHOLD_BYTES:
-            audio_bytes = audio_path.read_bytes()
-            audio_part: Any = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
-        else:
-            uploaded_file = client.files.upload(
-                file=str(audio_path),
-                config={"mime_type": mime_type},
-            )
-            audio_part = uploaded_file
-
-        response = client.models.generate_content(
+        audio_part, uploaded_file = _prepare_audio_part(
+            client=client,
+            audio_path=audio_path,
+            mime_type=mime_type,
+            file_size_bytes=file_size_bytes,
+            settings=settings,
             model=model,
-            contents=[prompt_text, audio_part],
-            config=config,
+            operation=operation,
+            correlation_id=cid,
         )
-    except Exception as exc:
-        raise _map_gemini_exception(exc, operation) from exc
+        response = _call_with_retry(
+            lambda: client.models.generate_content(
+                model=model,
+                contents=[prompt_text, audio_part],
+                config=config,
+            ),
+            settings=settings,
+            operation=operation,
+            model=model,
+            correlation_id=cid,
+        )
     finally:
-        if uploaded_file is not None:
-            remote_name = getattr(uploaded_file, "name", None)
-            if remote_name:
-                try:
-                    client.files.delete(name=remote_name)
-                except Exception as cleanup_exc:
-                    logger.warning("Failed to delete temporary Gemini remote file: %s", type(cleanup_exc).__name__)
+        _cleanup_remote_file(client, uploaded_file, cid)
 
     raw_text = _extract_response_text(response)
-    parsed = _parse_json_payload(raw_text, operation)
-
-    usage_meta = getattr(response, "usage_metadata", None)
-    usage_dict: Optional[Dict[str, Any]] = None
-    if usage_meta is not None:
-        if isinstance(usage_meta, dict):
-            usage_dict = usage_meta
-        else:
-            model_dump = getattr(usage_meta, "model_dump", None)
-            if callable(model_dump):
-                usage_dict = model_dump(exclude_none=True)
-
-    return parsed, usage_dict
+    parsed = _parse_json_payload(raw_text, operation, cid)
+    return parsed, _extract_usage_metadata(response)
