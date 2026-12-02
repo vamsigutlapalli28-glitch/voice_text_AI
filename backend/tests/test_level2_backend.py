@@ -122,18 +122,27 @@ def test_cors_headers_for_allowed_origin() -> None:
     assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
 
-def test_settings_helpers() -> None:
-    """Verify Settings derived helpers parse extensions, sizes, and API key checks."""
+def test_settings_helpers(monkeypatch) -> None:
+    """Verify Settings derived helpers parse extensions, sizes, env vars, and API version defaults."""
     s = Settings(
+        _env_file=None,
         gemini_api_key="your-gemini-api-key-here",
         max_upload_size_mb=10,
         allowed_audio_extensions="MP3, wav , .m4a",
-        cors_origins="http://localhost:5173, https://voicetext.example.com",
+        cors_origins="http://localhost:5173/, https://voicetext.example.com/",
     )
     assert s.gemini_configured is False
+    assert s.gemini_api_version == "v1beta"
+    assert s.effective_api_version == "v1beta"
+    assert s.effective_transcribe_model == "gemini-3.5-transcribe"
+    assert s.effective_text_model == "gemini-3.8-flash"
     assert s.max_upload_size_bytes == 10 * 1024 * 1024
     assert s.allowed_extensions_set == {"mp3", "wav", "m4a"}
     assert s.cors_origins_list == ["http://localhost:5173", "https://voicetext.example.com"]
 
-    configured = Settings(gemini_api_key="AIzaSyTestExampleKeyValue")
+    monkeypatch.setenv("GEMINI_API_VERSION", "v1beta")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTestExampleKeyValue")
+    configured = Settings(_env_file=None)
     assert configured.gemini_configured is True
+    assert configured.gemini_api_version == "v1beta"
+    assert configured.effective_api_version == "v1beta"

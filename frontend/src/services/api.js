@@ -233,6 +233,7 @@ export function extractApiErrorMessage(error) {
   if (!error?.response || error?.code === 'ECONNABORTED' || error?.code === 'ERR_NETWORK') {
     return 'Unable to connect to the server. Please try again.';
   }
+  const status = error.response.status;
   if (error?.response?.data?.detail) {
     const detail = error.response.data.detail;
     if (typeof detail === 'string') {
@@ -243,6 +244,12 @@ export function extractApiErrorMessage(error) {
         .map((item) => (item.msg || JSON.stringify(item)).replace(/^Value error,\s*/i, ''))
         .join(', ');
     }
+  }
+  if (status === 504) {
+    return 'The request timed out while waiting for the AI service. Please try again.';
+  }
+  if (status === 502 || status === 503) {
+    return 'AI transcription service is temporarily unavailable. Please try again shortly.';
   }
   if (error?.message) {
     return error.message;

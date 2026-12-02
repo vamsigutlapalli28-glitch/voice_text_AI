@@ -82,6 +82,7 @@ git push -u origin main
    - `SECRET_KEY=<strong-random-64-char-secret>`
    - `DATABASE_URL=<Render PostgreSQL Internal Connection String>`
    - `GEMINI_API_KEY=<your-google-gemini-api-key>`
+   - `GEMINI_API_VERSION=v1beta`
    - `GEMINI_TRANSCRIBE_MODEL=gemini-3.5-transcribe`
    - `GEMINI_MODEL=gemini-3.8-flash`
    - `GEMINI_TIMEOUT_SECONDS=120`

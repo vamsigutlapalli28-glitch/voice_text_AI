@@ -34,6 +34,8 @@ services:
           property: connectionString
       - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_API_VERSION
+        value: v1beta
       - key: GEMINI_TRANSCRIBE_MODEL
         value: gemini-3.5-transcribe
       - key: GEMINI_MODEL

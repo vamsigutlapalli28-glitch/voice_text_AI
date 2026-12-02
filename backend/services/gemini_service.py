@@ -64,6 +64,19 @@ def get_correlation_id() -> str:
     return existing or uuid.uuid4().hex[:12]
 
 
+def _resolve_api_version(settings: Any) -> str:
+    """Resolve Gemini REST API version safely from Settings, defaulting to v1beta."""
+    effective = getattr(settings, "effective_api_version", None)
+    if isinstance(effective, str) and effective.strip():
+        return effective.strip().lower()
+    raw = getattr(settings, "gemini_api_version", None)
+    if isinstance(raw, str) and raw.strip():
+        cleaned = raw.strip().strip('"').strip("'").lower()
+        if cleaned in {"v1beta", "v1"}:
+            return cleaned
+    return DEFAULT_GEMINI_API_VERSION
+
+
 def create_gemini_client(
     settings: Settings,
     *,
@@ -71,8 +84,8 @@ def create_gemini_client(
 ) -> genai.Client:
     """Instantiate an authenticated Google Gen AI SDK client using configured API version."""
     http_options_kwargs: Dict[str, Any] = {
-        "api_version": settings.effective_api_version,
-        "timeout": int(settings.gemini_timeout_seconds) * 1000,
+        "api_version": _resolve_api_version(settings),
+        "timeout": int(getattr(settings, "gemini_timeout_seconds", 120)) * 1000,
     }
     if http_client is not None:
         http_options_kwargs["httpx_client"] = http_client
@@ -291,7 +304,7 @@ def _call_with_retry(
                 exc,
                 operation,
                 model=model,
-                api_version=settings.effective_api_version,
+                api_version=_resolve_api_version(settings),
                 correlation_id=correlation_id,
             ) from exc
 

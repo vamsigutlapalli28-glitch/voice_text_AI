@@ -137,6 +137,7 @@ export default function LiveTranscribePage() {
   );
 
   const handleTranscribeRecording = async () => {
+    if (isProcessing) return;
     if (!recordedBlob) {
       setApiError('Record audio with your microphone before submitting.');
       return;
@@ -189,7 +190,7 @@ export default function LiveTranscribePage() {
 
   const statusLabel =
     status === 'recording'
-      ? 'Recording Live'
+      ? 'Recording Clip'
       : status === 'paused'
         ? 'Paused'
         : status === 'stopped'

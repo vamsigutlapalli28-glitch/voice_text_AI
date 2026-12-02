@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import logging
+import uuid
 
 from fastapi import FastAPI, Request, status
 from fastapi.encoders import jsonable_encoder
@@ -24,6 +25,7 @@ from api.transcription import router as transcription_router
 from api.translation import router as translation_router
 from api.transliteration import router as transliteration_router
 from config import get_settings
+from services.gemini_service import reset_correlation_id, set_correlation_id
 
 settings = get_settings()
 
@@ -55,10 +57,11 @@ async def lifespan(_app: FastAPI):
     settings.resolved_upload_dir.mkdir(parents=True, exist_ok=True)
     settings.resolved_output_dir.mkdir(parents=True, exist_ok=True)
     logger.info(
-        "VoiceText AI backend starting | env=%s | transcribe_model=%s | text_model=%s | online_only=True",
+        "VoiceText AI backend starting | env=%s | api_version=%s | transcribe_model=%s | text_model=%s | online_only=True",
         settings.app_env,
-        settings.gemini_transcribe_model,
-        settings.gemini_model,
+        settings.effective_api_version,
+        settings.effective_transcribe_model,
+        settings.effective_text_model,
     )
     yield
     logger.info("VoiceText AI backend shutting down")
@@ -86,6 +89,20 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def correlation_id_middleware(request: Request, call_next):
+    """Attach a per-request correlation ID header and bind it to logging context."""
+    raw_cid = (request.headers.get("X-Request-ID") or "").strip()
+    cid = raw_cid[:32] if raw_cid and raw_cid.replace("-", "").isalnum() else uuid.uuid4().hex[:12]
+    token = set_correlation_id(cid)
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = cid
+        return response
+    finally:
+        reset_correlation_id(token)
 
 
 def _error_payload(status_code: int, error_code: str, detail: object) -> dict:

@@ -1,5 +1,5 @@
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../context/AuthContext.jsx';
 import ProtectedRoute from '../components/ProtectedRoute.jsx';
@@ -35,6 +35,7 @@ vi.mock('../services/api.js', async () => {
       ],
     }),
     registerAccount: vi.fn(),
+    transcribeAudioFile: vi.fn(),
     transliterateText: vi.fn(),
     translateTranscript: vi.fn(),
   };
@@ -247,5 +248,60 @@ describe('VoiceText AI Frontend', () => {
     expect(screen.getByLabelText('Romanized Script')).toBeInTheDocument();
     expect(screen.getByLabelText('English Translation')).toBeInTheDocument();
     expect(screen.getByLabelText('Edit Romanized Script')).toBeInTheDocument();
+  });
+
+  it('shows loading state, handles API errors safely, and renders uploaded audio transcript on success', async () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:demo-audio');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      let rejectFirst;
+      apiService.transcribeAudioFile
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectFirst = reject;
+            })
+        )
+        .mockResolvedValueOnce({
+          filename: 'demo.wav',
+          transcript_text: 'Hello from Gemini 3.5 Transcribe.',
+          detected_language: 'en',
+          detected_language_name: 'English',
+          language_source: 'auto-detected',
+          selected_model: 'gemini-3.5-transcribe',
+          transcription_mode: 'online_batch',
+          audio_duration_seconds: 1.5,
+          segments: [],
+          disclaimer: 'Accuracy varies.',
+        });
+
+      renderWithProviders(<TranscribePage />);
+      await waitFor(() => expect(screen.getByText(/Backend Online/i)).toBeInTheDocument());
+
+      const fileInput = document.querySelector('input[type="file"]');
+      const wavFile = new File(['RIFFdemo'], 'demo.wav', { type: 'audio/wav' });
+      fireEvent.change(fileInput, { target: { files: [wavFile] } });
+
+      const submitBtn = screen.getByRole('button', { name: /Transcribe Audio Online/i });
+      expect(submitBtn).toBeEnabled();
+
+      fireEvent.click(submitBtn);
+      expect(await screen.findByText(/Transcribing Online\.\.\./i)).toBeInTheDocument();
+
+      rejectFirst({
+        response: { status: 502, data: { detail: 'Upstream Gemini API rejected the configured API key or permissions.' } },
+      });
+      expect(await screen.findByRole('alert')).toHaveTextContent(/Upstream Gemini API rejected/i);
+      expect(screen.getByRole('button', { name: /Transcribe Audio Online/i })).toBeEnabled();
+
+      fireEvent.click(screen.getByRole('button', { name: /Transcribe Audio Online/i }));
+      expect(await screen.findByText('Hello from Gemini 3.5 Transcribe.')).toBeInTheDocument();
+    } finally {
+      cleanup();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
   });
 });

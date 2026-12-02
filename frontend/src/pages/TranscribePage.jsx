@@ -81,14 +81,16 @@ export default function TranscribePage() {
   }, []);
 
   useEffect(() => {
-    if (!selectedFile) {
+    if (!selectedFile || typeof URL.createObjectURL !== 'function') {
       setPreviewUrl('');
       return undefined;
     }
     const url = URL.createObjectURL(selectedFile);
     setPreviewUrl(url);
     return () => {
-      URL.revokeObjectURL(url);
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
+      }
     };
   }, [selectedFile]);
 
@@ -145,6 +147,7 @@ export default function TranscribePage() {
 
   const handleTranscribe = async (event) => {
     event.preventDefault();
+    if (isProcessing) return;
     if (!selectedFile) {
       setErrorMessage('Please choose or drop an audio file first.');
       return;
@@ -194,8 +197,6 @@ export default function TranscribePage() {
       setIsProcessing(false);
     }
   };
-
-  const promptDisabled = false;
 
   return (
     <DashboardLayout
@@ -302,14 +303,11 @@ export default function TranscribePage() {
           </div>
 
           <div className="form-field">
-            <label htmlFor="prompt-input">
-              Optional Context Prompt {promptDisabled ? '(Not supported by diarize model)' : ''}
-            </label>
+            <label htmlFor="prompt-input">Optional Context Prompt</label>
             <input
               id="prompt-input"
               type="text"
               value={prompt}
-              disabled={promptDisabled}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="e.g., Technical product sync mentioning FastAPI and PostgreSQL"
               className="form-control"

@@ -33,9 +33,12 @@ class Settings(BaseSettings):
 
     # Google Gemini Online AI Configuration (backend-only; never exposed to client)
     gemini_api_key: str = ""
+    gemini_api_version: str = "v1beta"
     gemini_transcribe_model: str = "gemini-3.5-transcribe"
     gemini_model: str = "gemini-3.8-flash"
     gemini_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    gemini_max_retries: int = Field(default=2, ge=0, le=5)
+    gemini_retry_backoff_seconds: float = Field(default=0.5, ge=0.0, le=5.0)
 
     # CORS
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -56,7 +59,7 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> List[str]:
         """Parse comma-separated CORS origins into a clean list."""
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
     def max_upload_size_bytes(self) -> int:
@@ -91,9 +94,21 @@ class Settings(BaseSettings):
         return bool(key) and key != "your-gemini-api-key-here"
 
     @property
+    def effective_api_version(self) -> str:
+        """Return validated Google Gemini REST API version (defaulting to v1beta)."""
+        version = (self.gemini_api_version or "").strip().strip('"').strip("'").lower()
+        return version if version in {"v1beta", "v1"} else "v1beta"
+
+    @property
+    def effective_transcribe_model(self) -> str:
+        """Return cleaned Gemini audio transcription model ID."""
+        configured = (self.gemini_transcribe_model or "").strip().strip('"').strip("'")
+        return configured or "gemini-3.5-transcribe"
+
+    @property
     def effective_text_model(self) -> str:
         """Return the configured Gemini text model for translation, summary, and transliteration."""
-        configured = (self.gemini_model or "").strip() or "gemini-3.8-flash"
+        configured = (self.gemini_model or "").strip().strip('"').strip("'") or "gemini-3.8-flash"
         if "transcribe" in configured.lower():
             return "gemini-3.8-flash"
         return configured

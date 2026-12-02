@@ -25,6 +25,7 @@ ALLOWED_AUDIO_MIME_PREFIXES = (
 )
 
 CHUNK_SIZE_BYTES = 1024 * 1024  # 1 MiB
+MAX_AUDIO_DURATION_SECONDS = 3600.0  # 60 minutes max for unary Gemini transcription
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,11 @@ async def stage_audio_upload(
             )
 
         duration = _probe_wav_duration(temp_path) if ext == "wav" else None
+        if duration is not None and duration > MAX_AUDIO_DURATION_SECONDS:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="Audio recording exceeds the maximum allowed 60-minute duration.",
+            )
         yield StagedAudioFile(
             temp_path=temp_path,
             original_filename=safe_name,

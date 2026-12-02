@@ -588,3 +588,77 @@ def test_error_classification_retries_special_parts_and_files_cleanup(tmp_path: 
     assert large_res.segments[0].end == 2.0
     assert len(files_tracker.uploaded) == 1
     assert len(files_tracker.deleted) == 1
+
+
+def test_real_settings_v1beta_client_and_operations(tmp_path: Path, monkeypatch) -> None:
+    """Instantiate real Settings/get_settings(), verify v1beta default/env loading, and test audio + text ops."""
+    captured_paths = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        captured_paths.append((request.method, request.url.path))
+        body = json.loads(request.content.decode("utf-8"))
+        if "gemini-3.5-transcribe" in request.url.path:
+            text = "Real settings audio transcription."
+        elif body.get("generationConfig", {}).get("responseMimeType") == "application/json":
+            text = json.dumps({"detected_language_code": "en", "segments": []})
+        else:
+            text = "Real settings text response."
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}]},
+        )
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTestRealSettingsEnvKey")
+    monkeypatch.setenv("GEMINI_API_VERSION", "v1beta")
+    monkeypatch.setenv("GEMINI_TRANSCRIBE_MODEL", "gemini-3.5-transcribe")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.8-flash")
+    sdk_httpx = httpx.Client(transport=httpx.MockTransport(mock_handler))
+
+    try:
+        real_settings = get_settings()
+        assert isinstance(real_settings, Settings)
+        assert real_settings.gemini_api_version == "v1beta"
+        assert real_settings.effective_api_version == "v1beta"
+
+        # Calling production create_gemini_client directly must not raise AttributeError
+        prod_client = create_gemini_client(real_settings)
+        assert prod_client._api_client._http_options.api_version == "v1beta"
+
+        wire_client = create_gemini_client(real_settings, http_client=sdk_httpx)
+        audio_file = tmp_path / "real_settings.wav"
+        audio_bytes = _make_wav_bytes(0.5)
+        audio_file.write_bytes(audio_bytes)
+        staged = StagedAudioFile(
+            temp_path=audio_file,
+            original_filename="real_settings.wav",
+            extension="wav",
+            file_size_bytes=len(audio_bytes),
+            duration_seconds=0.5,
+        )
+
+        audio_res = transcribe_audio_file(
+            staged_audio=staged,
+            settings=real_settings,
+            language="auto",
+            client_factory=lambda _s: wire_client,
+        )
+        text_res = generate_gemini_text(
+            settings=real_settings,
+            model=real_settings.effective_text_model,
+            system_instruction="Translate concisely.",
+            user_prompt="Hello",
+            client_factory=lambda _s: wire_client,
+        )
+
+        assert audio_res.transcript_text == "Real settings audio transcription."
+        assert audio_res.detected_language == "en"
+        assert text_res == "Real settings text response."
+        assert captured_paths == [
+            ("POST", "/v1beta/models/gemini-3.5-transcribe:generateContent"),
+            ("POST", "/v1beta/models/gemini-3.8-flash:generateContent"),
+            ("POST", "/v1beta/models/gemini-3.8-flash:generateContent"),
+        ]
+    finally:
+        sdk_httpx.close()
+        get_settings.cache_clear()
