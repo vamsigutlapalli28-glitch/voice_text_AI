@@ -1,4 +1,4 @@
-"""Dedicated Romanized Indian language transliteration API routes."""
+"""Dedicated Romanized Indian language transliteration API routes powered by Google Gemini."""
 
 from typing import Optional
 
@@ -14,10 +14,9 @@ from schemas.transliteration import (
     TransliterationResponse,
 )
 from security.auth_security import get_optional_current_user
+from services.gemini_service import GeminiClientFactory, create_gemini_client
 from services.history_service import get_user_transcription_by_id
 from services.transliteration_service import (
-    TranslitClientFactory,
-    create_transliteration_openai_client,
     list_romanization_languages,
     transliterate_to_roman,
 )
@@ -25,9 +24,9 @@ from services.transliteration_service import (
 router = APIRouter(prefix="/api/transliterate", tags=["Transliteration"])
 
 
-def get_translit_client_factory() -> TranslitClientFactory:
-    """FastAPI dependency returning the OpenAI client factory for transliteration."""
-    return create_transliteration_openai_client
+def get_translit_client_factory() -> GeminiClientFactory:
+    """FastAPI dependency returning the Gemini client factory for transliteration."""
+    return create_gemini_client
 
 
 @router.get(
@@ -53,7 +52,7 @@ def get_romanization_languages() -> TransliterationLanguageListResponse:
 def transliterate_text(
     payload: TransliterationRequest,
     settings: Settings = Depends(get_settings),
-    client_factory: TranslitClientFactory = Depends(get_translit_client_factory),
+    client_factory: GeminiClientFactory = Depends(get_translit_client_factory),
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
 ) -> TransliterationResponse:

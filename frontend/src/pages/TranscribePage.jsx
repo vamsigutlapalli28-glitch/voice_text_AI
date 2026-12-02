@@ -10,8 +10,10 @@ import {
 import DashboardLayout from '../components/DashboardLayout.jsx';
 import TranscriptionResultCard from '../components/TranscriptionResultCard.jsx';
 import {
+  GEMINI_MODEL_OPTIONS,
   buildSpeechLanguageOptions,
   isRomanLanguageChoice,
+  normalizeGeminiModel,
   stripRomanSuffix,
 } from '../constants/languages.js';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -25,14 +27,6 @@ import {
 
 const ALLOWED_EXTENSIONS = ['mp3', 'wav', 'm4a', 'flac', 'ogg'];
 const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
-
-const MODEL_OPTIONS = [
-  { value: 'gpt-transcribe', label: 'gpt-transcribe (Recommended • Auto Language Detection)' },
-  { value: 'gpt-4o-transcribe', label: 'gpt-4o-transcribe (High Accuracy + Confidence)' },
-  { value: 'gpt-4o-mini-transcribe', label: 'gpt-4o-mini-transcribe (Fast + Confidence)' },
-  { value: 'whisper-1', label: 'whisper-1 (Verbose Timestamps & Segments)' },
-  { value: 'gpt-4o-transcribe-diarize', label: 'gpt-4o-transcribe-diarize (Speaker Labels)' },
-];
 
 const DEFAULT_LANGUAGES = [
   { code: 'en', name: 'English', native_name: 'English' },
@@ -62,7 +56,7 @@ export default function TranscribePage() {
 
   const [languages, setLanguages] = useState(DEFAULT_LANGUAGES);
   const [language, setLanguage] = useState(user?.preferred_language || 'auto');
-  const [model, setModel] = useState(user?.default_model || 'gpt-transcribe');
+  const [model, setModel] = useState(normalizeGeminiModel(user?.default_model));
   const [prompt, setPrompt] = useState('');
 
   const [isProcessing, setIsProcessing] = useState(false);
@@ -201,7 +195,7 @@ export default function TranscribePage() {
     }
   };
 
-  const promptDisabled = model === 'gpt-4o-transcribe-diarize';
+  const promptDisabled = false;
 
   return (
     <DashboardLayout
@@ -291,14 +285,14 @@ export default function TranscribePage() {
             </div>
 
             <div className="form-field">
-              <label htmlFor="model-select">Online AI Model</label>
+              <label htmlFor="model-select">Online Gemini Model</label>
               <select
                 id="model-select"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 className="form-control"
               >
-                {MODEL_OPTIONS.map((opt) => (
+                {GEMINI_MODEL_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -330,7 +324,7 @@ export default function TranscribePage() {
                 <span>
                   {uploadProgress < 100
                     ? `Uploading audio (${uploadProgress}%)...`
-                    : 'Transcribing with online OpenAI Audio API...'}
+                    : 'Transcribing with Google Gemini API...'}
                 </span>
                 <span>{uploadProgress}%</span>
               </div>
@@ -369,7 +363,7 @@ export default function TranscribePage() {
         <TranscriptionResultCard
           result={result}
           emptyTitle="Ready for online speech recognition"
-          emptyDescription="Select an audio recording and click Transcribe Audio Online. Actual transcription text, detected language metadata, and segments from the OpenAI API will appear here."
+          emptyDescription="Select an audio recording and click Transcribe Audio Online. Actual transcription text, detected language metadata, and segments from the Google Gemini API will appear here."
         />
       </div>
     </DashboardLayout>

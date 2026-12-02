@@ -39,7 +39,7 @@ def _setup_overrides(tmp_path: Path, SessionLocal, translit_client=None):
 
     test_settings = Settings(
         secret_key="part-abc-test-secret",
-        openai_api_key="sk-test-valid-key",
+        gemini_api_key="AIzaSyTestValidGeminiKey",
         temp_upload_dir=str(upload_dir),
         output_dir=str(output_dir),
     )
@@ -134,15 +134,13 @@ def test_transliteration_telugu_hindi_tamil_kannada_and_unsupported(tmp_path: Pa
 
     captured_calls = []
 
-    def fake_translit_create(**kwargs):
+    def fake_translit_generate(**kwargs):
         captured_calls.append(kwargs)
-        user_msg = kwargs["messages"][1]["content"]
+        user_msg = kwargs["contents"]
         romanized = expected_map[user_msg]
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"romanized_text": romanized})))]
-        )
+        return SimpleNamespace(text=json.dumps({"romanized_text": romanized}))
 
-    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_translit_create)))
+    fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=fake_translit_generate))
     _setup_overrides(tmp_path, SessionLocal, translit_client=fake_client)
 
     try:
@@ -169,8 +167,9 @@ def test_transliteration_telugu_hindi_tamil_kannada_and_unsupported(tmp_path: Pa
                 assert data["original_text"] == native_text
                 assert data["romanized_text"] == expected_roman
 
-            # Verify system prompt explicitly forbids meaning translation
-            assert "NEVER translate the meaning into English" in captured_calls[0]["messages"][0]["content"]
+            # Verify system prompt explicitly forbids meaning translation and uses text model
+            assert captured_calls[0]["model"] == "gemini-3.8-flash"
+            assert "NEVER translate the meaning into English" in captured_calls[0]["config"].system_instruction
 
             # Unsupported language yields clear HTTP 400
             bad = client.post(

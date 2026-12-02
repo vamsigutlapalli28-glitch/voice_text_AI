@@ -48,7 +48,7 @@ def register_user(
         name=payload.name.strip(),
         email=normalized_email,
         password_hash=hash_password(payload.password),
-        default_model=settings.openai_transcription_model,
+        default_model=settings.gemini_transcribe_model,
     )
     try:
         db.add(user)

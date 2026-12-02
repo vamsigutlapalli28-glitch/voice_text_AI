@@ -1,3 +1,19 @@
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-transcribe';
+
+export const GEMINI_MODEL_OPTIONS = [
+  { value: 'gemini-3.5-transcribe', label: 'gemini-3.5-transcribe (Recommended • Dedicated Speech-to-Text)' },
+  { value: 'gemini-3.8-flash', label: 'gemini-3.8-flash (Multimodal Audio & Fast Reasoning)' },
+];
+
+const SUPPORTED_GEMINI_SET = new Set(GEMINI_MODEL_OPTIONS.map((item) => item.value));
+
+export function normalizeGeminiModel(model) {
+  if (model && SUPPORTED_GEMINI_SET.has(model)) {
+    return model;
+  }
+  return DEFAULT_GEMINI_MODEL;
+}
+
 export const INDIAN_SCRIPT_LANGUAGES = [
   { code: 'te', romanCode: 'te-roman', name: 'Telugu', nativeName: 'తెలుగు' },
   { code: 'hi', romanCode: 'hi-roman', name: 'Hindi', nativeName: 'हिन्दी' },

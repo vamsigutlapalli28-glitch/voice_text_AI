@@ -1,18 +1,21 @@
-"""Level 3 tests for audio validation, cleanup, and online OpenAI transcription engine."""
+"""Level 3 tests for audio validation, cleanup, and online Google Gemini transcription."""
 
 import io
-import math
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import wave
 
 from fastapi.testclient import TestClient
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 import httpx
-import openai
 
 from api.transcription import get_client_factory
 from config import Settings, get_settings
 from main import app
+from services.gemini_service import generate_gemini_audio_json, generate_gemini_json, generate_gemini_text
 
 
 def _make_wav_bytes(duration_seconds: float = 0.5, sample_rate: int = 8000) -> bytes:
@@ -27,27 +30,48 @@ def _make_wav_bytes(duration_seconds: float = 0.5, sample_rate: int = 8000) -> b
     return buf.getvalue()
 
 
-class _FakeTranscriptionsResource:
-    """Captures OpenAI audio.transcriptions.create calls and returns SDK-shaped payloads."""
+class _FakeGeminiModels:
+    """Captures Gemini models.generate_content calls and returns SDK-shaped payloads."""
 
     def __init__(self, handler):
         self.calls = []
         self._handler = handler
 
-    def create(self, **kwargs):
+    def generate_content(self, **kwargs):
         self.calls.append(kwargs)
         return self._handler(kwargs)
 
 
-class _FakeOpenAIClient:
-    """Drop-in test double for openai.OpenAI."""
+class _FakeGeminiFiles:
+    """Tracks Gemini Files API upload/delete calls."""
+
+    def __init__(self):
+        self.uploaded = []
+        self.deleted = []
+
+    def upload(self, **kwargs):
+        self.uploaded.append(kwargs)
+        return SimpleNamespace(name="files/temp-audio-123")
+
+    def delete(self, **kwargs):
+        self.deleted.append(kwargs)
+        return SimpleNamespace()
+
+
+class _FakeGeminiClient:
+    """Drop-in test double for google.genai.Client."""
 
     def __init__(self, handler):
-        self.transcriptions = _FakeTranscriptionsResource(handler)
-        self.audio = SimpleNamespace(transcriptions=self.transcriptions)
+        self.models = _FakeGeminiModels(handler)
+        self.files = _FakeGeminiFiles()
 
 
-def _setup_test_overrides(tmp_path: Path, fake_client=None, openai_key: str = "sk-test-valid-key", max_mb: int = 25):
+def _setup_test_overrides(
+    tmp_path: Path,
+    fake_client=None,
+    gemini_key: str = "AIzaSyTestValidGeminiKey",
+    max_mb: int = 25,
+):
     """Override FastAPI settings and client factory cleanly per test."""
     upload_dir = tmp_path / "uploads"
     output_dir = tmp_path / "outputs"
@@ -55,7 +79,7 @@ def _setup_test_overrides(tmp_path: Path, fake_client=None, openai_key: str = "s
     output_dir.mkdir(parents=True, exist_ok=True)
 
     test_settings = Settings(
-        openai_api_key=openai_key,
+        gemini_api_key=gemini_key,
         max_upload_size_mb=max_mb,
         temp_upload_dir=str(upload_dir),
         output_dir=str(output_dir),
@@ -70,9 +94,9 @@ def _clear_overrides() -> None:
     app.dependency_overrides.clear()
 
 
-def test_transcribe_requires_configured_openai_key(tmp_path: Path) -> None:
+def test_transcribe_requires_configured_gemini_key(tmp_path: Path) -> None:
     """Must return 503 (never fake transcripts) and delete temp upload when unconfigured."""
-    _, upload_dir = _setup_test_overrides(tmp_path, openai_key="your-openai-api-key-here")
+    _, upload_dir = _setup_test_overrides(tmp_path, gemini_key="your-gemini-api-key-here")
     try:
         with TestClient(app) as client:
             resp = client.post(
@@ -80,15 +104,17 @@ def test_transcribe_requires_configured_openai_key(tmp_path: Path) -> None:
                 files={"file": ("sample.wav", _make_wav_bytes(), "audio/wav")},
             )
         assert resp.status_code == 503
-        assert "OPENAI_API_KEY" in resp.json()["detail"]
+        assert "GEMINI_API_KEY" in resp.json()["detail"]
         assert list(upload_dir.iterdir()) == []
     finally:
         _clear_overrides()
 
 
 def test_upload_validation_and_size_limits(tmp_path: Path) -> None:
-    """Verify extension, empty file, size limit, and offline model rejection."""
-    fake_client = _FakeOpenAIClient(lambda _kw: SimpleNamespace(text="ok", languages=[]))
+    """Verify extension, empty file, size limit, and offline/unsupported model rejection."""
+    fake_client = _FakeGeminiClient(
+        lambda _kw: SimpleNamespace(text=json.dumps({"transcript_text": "ok"}))
+    )
     _, upload_dir = _setup_test_overrides(tmp_path, fake_client=fake_client, max_mb=1)
     try:
         with TestClient(app) as client:
@@ -123,12 +149,17 @@ def test_upload_validation_and_size_limits(tmp_path: Path) -> None:
 
 
 def test_transcribe_english_auto_detect_and_path_sanitization(tmp_path: Path) -> None:
-    """Verify English auto-detection with gpt-transcribe and safe filename sanitization."""
-    fake_client = _FakeOpenAIClient(
+    """Verify English auto-detection with gemini-3.5-transcribe and safe filename sanitization."""
+    payload = {
+        "transcript_text": "Welcome to VoiceText AI speech recognition.",
+        "detected_language_code": "en",
+        "confidence": 0.96,
+        "segments": [{"start": 0.0, "end": 0.5, "speaker": "A", "text": "Welcome to VoiceText AI speech recognition."}],
+    }
+    fake_client = _FakeGeminiClient(
         lambda _kw: SimpleNamespace(
-            text="Welcome to VoiceText AI speech recognition.",
-            languages=[SimpleNamespace(code="en")],
-            usage=SimpleNamespace(type="tokens", input_tokens=20, output_tokens=8, total_tokens=28, model_dump=lambda: {"type": "tokens", "total_tokens": 28}),
+            text=json.dumps(payload),
+            usage_metadata=SimpleNamespace(model_dump=lambda exclude_none=True: {"total_token_count": 42}),
         )
     )
     _, upload_dir = _setup_test_overrides(tmp_path, fake_client=fake_client)
@@ -146,10 +177,11 @@ def test_transcribe_english_auto_detect_and_path_sanitization(tmp_path: Path) ->
         assert body["detected_language"] == "en"
         assert body["detected_language_name"] == "English"
         assert body["language_source"] == "auto-detected"
-        assert body["selected_model"] == "gpt-transcribe"
+        assert body["selected_model"] == "gemini-3.5-transcribe"
+        assert body["confidence"] == 0.96
         assert body["audio_duration_seconds"] == 0.5
         assert body["transcription_mode"] == "online_batch"
-        assert "language" not in fake_client.transcriptions.calls[0]
+        assert body["segments"][0]["speaker"] == "A"
         assert list(upload_dir.iterdir()) == []
     finally:
         _clear_overrides()
@@ -158,18 +190,22 @@ def test_transcribe_english_auto_detect_and_path_sanitization(tmp_path: Path) ->
 def test_transcribe_telugu_and_hindi_multilingual(tmp_path: Path) -> None:
     """Verify Telugu (te) and Hindi (hi) transcription and script preservation."""
     def handler(kwargs):
-        lang = kwargs.get("language")
-        if lang == "te":
-            return SimpleNamespace(
-                text="నమస్కారం, ఇది వాయిస్ టెక్స్ట్ ఏఐ పరీక్ష.",
-                languages=[SimpleNamespace(code="te")],
-            )
-        return SimpleNamespace(
-            text="नमस्ते, यह वॉयस टेक्स्ट एआई का परीक्षण है।",
-            languages=[SimpleNamespace(code="hi")],
-        )
+        prompt = kwargs["contents"][0]
+        if "(te)" in prompt:
+            data = {
+                "transcript_text": "నమస్కారం, ఇది వాయిస్ టెక్స్ట్ ఏఐ పరీక్ష.",
+                "detected_language_code": "te",
+                "segments": [],
+            }
+        else:
+            data = {
+                "transcript_text": "नमस्ते, यह वॉयस टेक्स्ट एआई का परीक्षण है।",
+                "detected_language_code": "hi",
+                "segments": [],
+            }
+        return SimpleNamespace(text=json.dumps(data))
 
-    fake_client = _FakeOpenAIClient(handler)
+    fake_client = _FakeGeminiClient(handler)
     _, upload_dir = _setup_test_overrides(tmp_path, fake_client=fake_client)
     try:
         with TestClient(app) as client:
@@ -197,90 +233,70 @@ def test_transcribe_telugu_and_hindi_multilingual(tmp_path: Path) -> None:
         assert hi_data["detected_language_name"] == "Hindi"
         assert hi_data["language_source"] == "user-selected"
         assert "नमस्ते" in hi_data["transcript_text"]
-
-        assert fake_client.transcriptions.calls[0]["language"] == "te"
-        assert fake_client.transcriptions.calls[1]["language"] == "hi"
         assert list(upload_dir.iterdir()) == []
     finally:
         _clear_overrides()
 
 
-def test_model_specific_formats_and_live_webm(tmp_path: Path) -> None:
-    """Verify gpt-4o-transcribe logprobs, whisper-1 verbose_json, diarize params, and live webm."""
-    def handler(kwargs):
-        model = kwargs["model"]
-        if model == "gpt-4o-transcribe":
-            return SimpleNamespace(
-                text="Confidence test",
-                logprobs=[SimpleNamespace(logprob=math.log(0.9)), SimpleNamespace(logprob=math.log(0.8))],
-            )
-        if model == "whisper-1":
-            return SimpleNamespace(
-                text="Segment test",
-                language="telugu",
-                duration=2.34,
-                segments=[SimpleNamespace(id=0, start=0.0, end=2.34, text="Segment test")],
-            )
+def test_gemini_models_and_live_webm(tmp_path: Path) -> None:
+    """Verify gemini-3.5-transcribe, gemini-3.8-flash, live .webm upload, and rejection of unverified models."""
+    def handler(_kwargs):
         return SimpleNamespace(
-            text="Speaker one speaking.",
-            segments=[SimpleNamespace(id="seg_0", start=0.0, end=1.5, text="Speaker one speaking.", speaker="speaker_0")],
+            text=json.dumps(
+                {
+                    "transcript_text": "Speaker one speaking.",
+                    "detected_language_code": "en",
+                    "duration_seconds": 1.5,
+                    "segments": [{"start": 0.0, "end": 1.5, "speaker": "A", "text": "Speaker one speaking."}],
+                }
+            )
         )
 
-    fake_client = _FakeOpenAIClient(handler)
+    fake_client = _FakeGeminiClient(handler)
     _, upload_dir = _setup_test_overrides(tmp_path, fake_client=fake_client)
     try:
         with TestClient(app) as client:
-            r_4o = client.post(
+            r_live = client.post(
                 "/api/transcribe/live",
                 files={"file": ("mic.webm", b"webm-audio-bytes", "audio/webm")},
-                data={"model": "gpt-4o-transcribe"},
+                data={"model": "gemini-3.5-transcribe"},
             )
-            r_whisper = client.post(
-                "/api/transcribe",
-                files={"file": ("speech.ogg", b"ogg-audio-bytes", "audio/ogg")},
-                data={"model": "whisper-1"},
-            )
-            r_diarize = client.post(
+            r_flash = client.post(
                 "/api/transcribe",
                 files={"file": ("meeting.mp3", b"mp3-audio-bytes", "audio/mpeg")},
-                data={"model": "gpt-4o-transcribe-diarize", "prompt": "Should be omitted"},
+                data={"model": "gemini-3.8-flash", "prompt": "Quarterly roadmap"},
+            )
+            r_invalid = client.post(
+                "/api/transcribe",
+                files={"file": ("meeting.mp3", b"mp3-audio-bytes", "audio/mpeg")},
+                data={"model": "gemini-4-hydrogen"},
             )
 
-        assert r_4o.status_code == 200
-        d_4o = r_4o.json()
-        assert d_4o["transcription_mode"] == "online_microphone_batch"
-        assert d_4o["confidence"] == 0.85
-        assert fake_client.transcriptions.calls[0]["include"] == ["logprobs"]
+        assert r_live.status_code == 200
+        d_live = r_live.json()
+        assert d_live["transcription_mode"] == "online_microphone_batch"
+        assert d_live["selected_model"] == "gemini-3.5-transcribe"
+        assert d_live["supports_diarization"] is True
+        assert d_live["supports_timestamps"] is True
 
-        assert r_whisper.status_code == 200
-        d_whisper = r_whisper.json()
-        assert d_whisper["detected_language"] == "te"
-        assert d_whisper["detected_language_name"] == "Telugu"
-        assert d_whisper["audio_duration_seconds"] == 2.34
-        assert len(d_whisper["segments"]) == 1
-        assert fake_client.transcriptions.calls[1]["response_format"] == "verbose_json"
+        assert r_flash.status_code == 200
+        d_flash = r_flash.json()
+        assert d_flash["selected_model"] == "gemini-3.8-flash"
+        assert d_flash["segments"][0]["speaker"] == "A"
 
-        assert r_diarize.status_code == 200
-        d_diarize = r_diarize.json()
-        assert d_diarize["segments"][0]["speaker"] == "speaker_0"
-        diarize_call = fake_client.transcriptions.calls[2]
-        assert diarize_call["response_format"] == "diarized_json"
-        assert diarize_call["chunking_strategy"] == "auto"
-        assert "prompt" not in diarize_call
+        assert r_invalid.status_code == 400
+        assert "Unsupported transcription model" in r_invalid.json()["detail"]
         assert list(upload_dir.iterdir()) == []
     finally:
         _clear_overrides()
 
 
-def test_openai_error_mapping_and_cleanup(tmp_path: Path) -> None:
-    """Verify upstream OpenAI errors return safe status codes and clean up temp audio."""
-    req = httpx.Request("POST", "https://api.openai.com/v1/audio/transcriptions")
-    resp = httpx.Response(429, request=req)
-
+def test_gemini_error_mapping_and_cleanup(tmp_path: Path) -> None:
+    """Verify upstream Gemini errors return safe status codes and clean up temp audio."""
     def raise_rate_limit(_kwargs):
-        raise openai.RateLimitError("rate limited", response=resp, body=None)
+        raise genai_errors.ClientError(429, {"error": {"message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}})
 
-    fake_client = _FakeOpenAIClient(raise_rate_limit)
+    fake_client = _FakeGeminiClient(raise_rate_limit)
     _, upload_dir = _setup_test_overrides(tmp_path, fake_client=fake_client)
     try:
         with TestClient(app) as client:
@@ -292,3 +308,108 @@ def test_openai_error_mapping_and_cleanup(tmp_path: Path) -> None:
         assert list(upload_dir.iterdir()) == []
     finally:
         _clear_overrides()
+
+
+def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
+    """Verify google-genai SDK serializes valid REST requests for gemini-3.5-transcribe and gemini-3.8-flash."""
+    captured_requests = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append({"method": request.method, "path": request.url.path, "body": body})
+
+        if "gemini-3.5-transcribe" in request.url.path:
+            reply_text = json.dumps(
+                {
+                    "transcript_text": "Wire request verified.",
+                    "detected_language_code": "en",
+                    "duration_seconds": 0.5,
+                    "segments": [{"start": 0.0, "end": 0.5, "speaker": "A", "text": "Wire request verified."}],
+                }
+            )
+        elif body.get("generationConfig", {}).get("responseMimeType") == "application/json":
+            reply_text = json.dumps({"summary": "Clean summary", "keywords": ["gemini"]})
+        else:
+            reply_text = "Namaste wire check."
+
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [{"text": reply_text}],
+                        }
+                    }
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(mock_handler)
+    sdk_httpx = httpx.Client(transport=transport)
+    real_sdk_client = genai.Client(
+        api_key="test-wire-structure-key",
+        http_options=genai_types.HttpOptions(httpx_client=sdk_httpx),
+    )
+    settings = Settings(
+        gemini_api_key="test-wire-structure-key",
+        gemini_transcribe_model="gemini-3.5-transcribe",
+        gemini_model="gemini-3.8-flash",
+    )
+
+    audio_file = tmp_path / "wire_sample.wav"
+    audio_bytes = _make_wav_bytes(0.5)
+    audio_file.write_bytes(audio_bytes)
+
+    parsed_audio, _ = generate_gemini_audio_json(
+        settings=settings,
+        model=settings.gemini_transcribe_model,
+        audio_path=audio_file,
+        mime_type="audio/wav",
+        file_size_bytes=len(audio_bytes),
+        system_instruction="Transcribe accurately.",
+        prompt_text="Return JSON.",
+        client_factory=lambda _s: real_sdk_client,
+    )
+    parsed_json = generate_gemini_json(
+        settings=settings,
+        model=settings.effective_text_model,
+        system_instruction="Analyze text.",
+        user_prompt="Summarize this.",
+        client_factory=lambda _s: real_sdk_client,
+    )
+    translated_text = generate_gemini_text(
+        settings=settings,
+        model=settings.effective_text_model,
+        system_instruction="Translate text.",
+        user_prompt="Hello",
+        client_factory=lambda _s: real_sdk_client,
+    )
+
+    sdk_httpx.close()
+
+    assert parsed_audio["transcript_text"] == "Wire request verified."
+    assert parsed_json == {"summary": "Clean summary", "keywords": ["gemini"]}
+    assert translated_text == "Namaste wire check."
+
+    assert len(captured_requests) == 3
+
+    audio_req, json_req, text_req = captured_requests
+    assert audio_req["method"] == "POST"
+    assert audio_req["path"].endswith("/models/gemini-3.5-transcribe:generateContent")
+    audio_parts = audio_req["body"]["contents"][0]["parts"]
+    assert any(
+        "inlineData" in part
+        and (part["inlineData"].get("mimeType") or part["inlineData"].get("mime_type")) == "audio/wav"
+        for part in audio_parts
+    )
+    assert audio_req["body"]["generationConfig"]["responseMimeType"] == "application/json"
+
+    assert json_req["method"] == "POST"
+    assert json_req["path"].endswith("/models/gemini-3.8-flash:generateContent")
+    assert json_req["body"]["generationConfig"]["responseMimeType"] == "application/json"
+
+    assert text_req["method"] == "POST"
+    assert text_req["path"].endswith("/models/gemini-3.8-flash:generateContent")
+    assert "systemInstruction" in text_req["body"]

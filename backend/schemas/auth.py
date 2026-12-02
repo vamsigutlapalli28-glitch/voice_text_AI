@@ -37,10 +37,7 @@ class UserSettingsUpdateRequest(BaseModel):
     theme_preference: Optional[Literal["dark-navy", "midnight-indigo"]] = None
     default_model: Optional[
         Literal[
-            "gpt-transcribe",
-            "gpt-4o-transcribe",
-            "gpt-4o-mini-transcribe",
-            "whisper-1",
-            "gpt-4o-transcribe-diarize",
+            "gemini-3.5-transcribe",
+            "gemini-3.8-flash",
         ]
     ] = None

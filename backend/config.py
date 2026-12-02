@@ -15,7 +15,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "VoiceText AI"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     app_env: str = "development"
     debug: bool = True
     host: str = "0.0.0.0"
@@ -31,12 +31,11 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/voicetext_ai"
 
-    # OpenAI Online AI Configuration (backend-only; never exposed to client)
-    openai_api_key: str = ""
-    openai_transcription_model: str = "gpt-transcribe"
-    openai_diarization_model: str = "gpt-4o-transcribe-diarize"
-    openai_chat_model: str = "gpt-4o-mini"
-    openai_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    # Google Gemini Online AI Configuration (backend-only; never exposed to client)
+    gemini_api_key: str = ""
+    gemini_transcribe_model: str = "gemini-3.5-transcribe"
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_timeout_seconds: int = Field(default=120, ge=10, le=600)
 
     # CORS
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -86,10 +85,18 @@ class Settings(BaseSettings):
         return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
 
     @property
-    def openai_configured(self) -> bool:
-        """Return True if a non-placeholder OpenAI API key is configured."""
-        key = (self.openai_api_key or "").strip()
-        return bool(key) and key != "your-openai-api-key-here"
+    def gemini_configured(self) -> bool:
+        """Return True if a non-placeholder Gemini API key is configured."""
+        key = (self.gemini_api_key or "").strip()
+        return bool(key) and key != "your-gemini-api-key-here"
+
+    @property
+    def effective_text_model(self) -> str:
+        """Return the configured Gemini text model for translation, summary, and transliteration."""
+        configured = (self.gemini_model or "").strip() or "gemini-3.8-flash"
+        if "transcribe" in configured.lower():
+            return "gemini-3.8-flash"
+        return configured
 
 
 @lru_cache

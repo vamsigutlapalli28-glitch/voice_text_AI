@@ -1,208 +1,99 @@
-"""Online-only OpenAI Audio Transcription service."""
+"""Online-only Google Gemini Audio Transcription service."""
 
 from datetime import datetime, timezone
 import logging
-import math
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
-import openai
-from openai import OpenAI
+from pydantic import BaseModel, Field
 
 from config import Settings
 from schemas.transcription import TranscriptSegment, TranscriptionResponse
 from services.audio_service import StagedAudioFile
+from services.gemini_service import (
+    GeminiClientFactory,
+    create_gemini_client,
+    generate_gemini_audio_json,
+    resolve_audio_mime_type,
+)
 from services.language_service import LANGUAGE_DISCLAIMER, resolve_language_metadata
 
 logger = logging.getLogger("voicetext_ai.transcription")
 
 SUPPORTED_TRANSCRIPTION_MODELS: Dict[str, Dict[str, Any]] = {
-    "gpt-transcribe": {
-        "response_format": "json",
+    "gemini-3.5-transcribe": {
         "supports_prompt": True,
-        "supports_logprobs": False,
-        "supports_diarization": False,
-        "supports_timestamps": False,
-    },
-    "gpt-4o-transcribe": {
-        "response_format": "json",
-        "supports_prompt": True,
-        "supports_logprobs": True,
-        "supports_diarization": False,
-        "supports_timestamps": False,
-    },
-    "gpt-4o-mini-transcribe": {
-        "response_format": "json",
-        "supports_prompt": True,
-        "supports_logprobs": True,
-        "supports_diarization": False,
-        "supports_timestamps": False,
-    },
-    "whisper-1": {
-        "response_format": "verbose_json",
-        "supports_prompt": True,
-        "supports_logprobs": False,
-        "supports_diarization": False,
+        "supports_diarization": True,
         "supports_timestamps": True,
     },
-    "gpt-4o-transcribe-diarize": {
-        "response_format": "diarized_json",
-        "supports_prompt": False,
-        "supports_logprobs": False,
+    "gemini-3.8-flash": {
+        "supports_prompt": True,
         "supports_diarization": True,
         "supports_timestamps": True,
     },
 }
 
-ClientFactory = Callable[[Settings], OpenAI]
+
+class _GeminiSegmentSchema(BaseModel):
+    start: Optional[float] = None
+    end: Optional[float] = None
+    speaker: Optional[str] = None
+    text: str
 
 
-def create_openai_client(settings: Settings) -> OpenAI:
-    """Instantiate an authenticated OpenAI client using backend-only settings."""
-    return OpenAI(
-        api_key=settings.openai_api_key,
-        timeout=float(settings.openai_timeout_seconds),
-    )
+class _GeminiTranscriptionSchema(BaseModel):
+    transcript_text: str = Field(default="")
+    detected_language_code: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    confidence: Optional[float] = None
+    segments: List[_GeminiSegmentSchema] = Field(default_factory=list)
 
 
 def _select_model(requested_model: Optional[str], settings: Settings) -> str:
-    """Validate and select an online OpenAI transcription model."""
-    selected = (requested_model or settings.openai_transcription_model).strip()
-    if selected not in SUPPORTED_TRANSCRIPTION_MODELS:
-        allowed = ", ".join(SUPPORTED_TRANSCRIPTION_MODELS.keys())
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported transcription model '{selected}'. Supported online models: {allowed}.",
-        )
-    return selected
+    """Validate and select a supported online Gemini transcription model."""
+    selected = (requested_model or settings.gemini_transcribe_model).strip()
+    if selected in SUPPORTED_TRANSCRIPTION_MODELS:
+        return selected
+    if selected == (settings.gemini_transcribe_model or "").strip() and selected.lower().startswith("gemini-"):
+        return selected
+    allowed = ", ".join(SUPPORTED_TRANSCRIPTION_MODELS.keys())
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=f"Unsupported transcription model '{selected}'. Supported online Gemini models: {allowed}.",
+    )
 
 
-def _build_api_kwargs(
-    model: str,
-    file_obj: Any,
+def _build_transcription_prompts(
     explicit_iso_lang: Optional[str],
+    explicit_lang_name: Optional[str],
     prompt: Optional[str],
-) -> Dict[str, Any]:
-    """Build model-specific OpenAI audio.transcriptions.create arguments."""
-    caps = SUPPORTED_TRANSCRIPTION_MODELS[model]
-    kwargs: Dict[str, Any] = {
-        "file": file_obj,
-        "model": model,
-        "response_format": caps["response_format"],
-    }
+) -> tuple[str, str]:
+    """Build system instruction and user prompt for Gemini audio transcription."""
+    system_instruction = (
+        "You are a precise multilingual automatic speech recognition (ASR) engine. "
+        "Transcribe the spoken audio verbatim in the exact spoken language and its standard native script. "
+        "NEVER translate the spoken words into another language. "
+        "If no speech is audible, return an empty transcript_text. "
+        "Respond strictly as JSON matching the requested schema."
+    )
+
+    lines = [
+        "Transcribe the attached audio accurately.",
+        "- Return `transcript_text` with clean punctuation and capitalization in the spoken language's native script.",
+        "- Return `detected_language_code` as the ISO-639-1 two-letter code (e.g., en, te, hi, ta, kn, ml, bn, mr, gu).",
+        "- Return `duration_seconds` if determinable from the audio.",
+        "- Return `segments` as time-aligned segments (`start`, `end`, `speaker`, `text`); assign speaker labels like A, B only when distinct speakers are audible.",
+    ]
     if explicit_iso_lang:
-        kwargs["language"] = explicit_iso_lang
-    if caps["supports_logprobs"]:
-        kwargs["include"] = ["logprobs"]
-    if caps["supports_diarization"]:
-        kwargs["chunking_strategy"] = "auto"
-    if model == "whisper-1":
-        kwargs["timestamp_granularities"] = ["segment"]
-    if prompt and prompt.strip() and caps["supports_prompt"]:
-        kwargs["prompt"] = prompt.strip()
-    return kwargs
+        lang_label = f"{explicit_lang_name} ({explicit_iso_lang})" if explicit_lang_name else explicit_iso_lang
+        lines.append(f"- The spoken audio language is {lang_label}; transcribe in {lang_label}.")
+    else:
+        lines.append("- Automatically detect the spoken language.")
 
+    if prompt and prompt.strip():
+        lines.append(f"- Context / vocabulary hint: {prompt.strip()}")
 
-def _compute_confidence_from_logprobs(logprobs: Optional[List[Any]]) -> Optional[float]:
-    """Derive average token probability (0.0-1.0) from model logprobs when available."""
-    if not logprobs:
-        return None
-    probs: List[float] = []
-    for entry in logprobs:
-        lp = getattr(entry, "logprob", None) if not isinstance(entry, dict) else entry.get("logprob")
-        if isinstance(lp, (int, float)):
-            probs.append(min(1.0, max(0.0, math.exp(lp))))
-    if not probs:
-        return None
-    return round(sum(probs) / len(probs), 4)
-
-
-def _extract_detected_language(
-    response: Any,
-    explicit_iso_lang: Optional[str],
-) -> tuple[Optional[str], Optional[str], str]:
-    """Extract canonical ISO code, display name, and language source."""
-    if explicit_iso_lang:
-        code, name = resolve_language_metadata(explicit_iso_lang)
-        return code, name, "user-selected"
-
-    # gpt-transcribe returns languages=[TranscriptionLanguage(code=...)]
-    languages_attr = getattr(response, "languages", None)
-    if languages_attr and len(languages_attr) > 0:
-        first = languages_attr[0]
-        raw_code = getattr(first, "code", None) if not isinstance(first, dict) else first.get("code")
-        code, name = resolve_language_metadata(raw_code)
-        if code:
-            return code, name, "auto-detected"
-
-    # whisper-1 verbose_json returns language="english" / "telugu" / "hindi"
-    single_lang = getattr(response, "language", None)
-    if isinstance(single_lang, str) and single_lang.strip():
-        code, name = resolve_language_metadata(single_lang)
-        if code:
-            return code, name, "auto-detected"
-
-    return None, None, "auto-detected"
-
-
-def _extract_segments(response: Any) -> List[TranscriptSegment]:
-    """Extract segment timestamps and optional speaker labels when returned."""
-    raw_segments = getattr(response, "segments", None)
-    if not raw_segments:
-        return []
-
-    segments: List[TranscriptSegment] = []
-    for seg in raw_segments:
-        if isinstance(seg, dict):
-            seg_id = seg.get("id")
-            start = seg.get("start")
-            end = seg.get("end")
-            text = (seg.get("text") or "").strip()
-            speaker = seg.get("speaker")
-        else:
-            seg_id = getattr(seg, "id", None)
-            start = getattr(seg, "start", None)
-            end = getattr(seg, "end", None)
-            text = (getattr(seg, "text", "") or "").strip()
-            speaker = getattr(seg, "speaker", None)
-
-        segments.append(
-            TranscriptSegment(
-                id=seg_id,
-                start=float(start) if isinstance(start, (int, float)) else None,
-                end=float(end) if isinstance(end, (int, float)) else None,
-                text=text,
-                speaker=speaker,
-            )
-        )
-    return segments
-
-
-def _extract_duration(response: Any, staged_audio: StagedAudioFile) -> Optional[float]:
-    """Determine audio duration in seconds from model output or WAV header."""
-    resp_duration = getattr(response, "duration", None)
-    if isinstance(resp_duration, (int, float)):
-        return round(float(resp_duration), 2)
-
-    usage = getattr(response, "usage", None)
-    usage_seconds = getattr(usage, "seconds", None) if usage is not None else None
-    if isinstance(usage_seconds, (int, float)):
-        return round(float(usage_seconds), 2)
-
-    return staged_audio.duration_seconds
-
-
-def _extract_usage(response: Any) -> Optional[Dict[str, Any]]:
-    """Serialize OpenAI usage metadata safely if present."""
-    usage = getattr(response, "usage", None)
-    if usage is None:
-        return None
-    if isinstance(usage, dict):
-        return usage
-    model_dump = getattr(usage, "model_dump", None)
-    if callable(model_dump):
-        return model_dump()
-    return None
+    return system_instruction, "\n".join(lines)
 
 
 def transcribe_audio_file(
@@ -212,79 +103,79 @@ def transcribe_audio_file(
     model: Optional[str] = None,
     prompt: Optional[str] = None,
     transcription_mode: str = "online_batch",
-    client_factory: ClientFactory = create_openai_client,
+    client_factory: GeminiClientFactory = create_gemini_client,
 ) -> TranscriptionResponse:
     """
-    Transcribe a staged audio file strictly through the online OpenAI Audio API.
+    Transcribe a staged audio file strictly through the online Google Gemini API.
 
-    Raises HTTP 503 if the backend OpenAI API key is not configured.
+    Raises HTTP 503 if GEMINI_API_KEY is not configured.
     """
-    if not settings.openai_configured:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="OpenAI API key is not configured on the backend. Online transcription requires OPENAI_API_KEY.",
+    selected_model = _select_model(model, settings)
+    mime_type = resolve_audio_mime_type(staged_audio.extension)
+    explicit_iso_lang, explicit_lang_name = resolve_language_metadata(language)
+    system_instruction, prompt_text = _build_transcription_prompts(
+        explicit_iso_lang=explicit_iso_lang,
+        explicit_lang_name=explicit_lang_name,
+        prompt=prompt,
+    )
+
+    parsed, usage_data = generate_gemini_audio_json(
+        settings=settings,
+        model=selected_model,
+        audio_path=staged_audio.temp_path,
+        mime_type=mime_type,
+        file_size_bytes=staged_audio.file_size_bytes,
+        system_instruction=system_instruction,
+        prompt_text=prompt_text,
+        response_schema=_GeminiTranscriptionSchema,
+        operation="audio_transcription",
+        client_factory=client_factory,
+    )
+
+    transcript_text = str(parsed.get("transcript_text") or "").strip()
+
+    if explicit_iso_lang:
+        det_code, det_name = explicit_iso_lang, explicit_lang_name
+        lang_source = "user-selected"
+    else:
+        raw_det = parsed.get("detected_language_code")
+        det_code, det_name = resolve_language_metadata(raw_det if isinstance(raw_det, str) else None)
+        lang_source = "auto-detected"
+
+    raw_conf = parsed.get("confidence")
+    confidence: Optional[float] = None
+    if isinstance(raw_conf, (int, float)) and 0.0 <= float(raw_conf) <= 1.0:
+        confidence = round(float(raw_conf), 4)
+
+    raw_duration = parsed.get("duration_seconds")
+    duration_seconds = staged_audio.duration_seconds
+    if duration_seconds is None and isinstance(raw_duration, (int, float)) and float(raw_duration) >= 0:
+        duration_seconds = round(float(raw_duration), 2)
+
+    segments: List[TranscriptSegment] = []
+    for idx, seg in enumerate(parsed.get("segments") or []):
+        if not isinstance(seg, dict):
+            continue
+        seg_text = str(seg.get("text") or "").strip()
+        if not seg_text:
+            continue
+        start_val = seg.get("start")
+        end_val = seg.get("end")
+        speaker_val = seg.get("speaker")
+        segments.append(
+            TranscriptSegment(
+                id=idx,
+                start=float(start_val) if isinstance(start_val, (int, float)) else None,
+                end=float(end_val) if isinstance(end_val, (int, float)) else None,
+                text=seg_text,
+                speaker=str(speaker_val).strip() if speaker_val else None,
+            )
         )
 
-    selected_model = _select_model(model, settings)
-    explicit_iso_lang, _ = resolve_language_metadata(language)
-    client = client_factory(settings)
-
-    try:
-        with staged_audio.temp_path.open("rb") as audio_stream:
-            api_kwargs = _build_api_kwargs(
-                model=selected_model,
-                file_obj=(staged_audio.original_filename, audio_stream),
-                explicit_iso_lang=explicit_iso_lang,
-                prompt=prompt,
-            )
-            response = client.audio.transcriptions.create(**api_kwargs)
-    except openai.AuthenticationError as exc:
-        logger.error("OpenAI authentication failed during transcription.")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream AI provider rejected the configured API credentials.",
-        ) from exc
-    except openai.RateLimitError as exc:
-        logger.warning("OpenAI rate limit reached during transcription.")
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Online AI transcription rate limit reached. Please try again shortly.",
-        ) from exc
-    except openai.APITimeoutError as exc:
-        logger.warning("OpenAI request timed out for file %s.", staged_audio.original_filename)
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Online AI transcription request timed out.",
-        ) from exc
-    except openai.BadRequestError as exc:
-        logger.warning("OpenAI bad request for %s: %s", staged_audio.original_filename, exc)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Audio transcription request rejected by AI provider: {getattr(exc, 'message', str(exc))}",
-        ) from exc
-    except openai.APIConnectionError as exc:
-        logger.error("Could not connect to OpenAI API: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Unable to reach the online AI transcription provider.",
-        ) from exc
-    except openai.APIError as exc:
-        logger.error("OpenAI API error: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream online AI transcription service error.",
-        ) from exc
-
-    transcript_text = getattr(response, "text", None)
-    if transcript_text is None and isinstance(response, str):
-        transcript_text = response
-    transcript_text = (transcript_text or "").strip()
-
-    det_code, det_name, lang_source = _extract_detected_language(response, explicit_iso_lang)
-    confidence = _compute_confidence_from_logprobs(getattr(response, "logprobs", None))
-    segments = _extract_segments(response)
-    duration_seconds = _extract_duration(response, staged_audio)
-    usage_data = _extract_usage(response)
+    caps = SUPPORTED_TRANSCRIPTION_MODELS.get(
+        selected_model,
+        {"supports_diarization": True, "supports_timestamps": True},
+    )
 
     logger.info(
         "Transcribed file=%s model=%s language=%s source=%s size=%dB",
@@ -307,8 +198,8 @@ def transcribe_audio_file(
         file_size_bytes=staged_audio.file_size_bytes,
         processing_status="completed",
         transcription_mode=transcription_mode,
-        supports_diarization=SUPPORTED_TRANSCRIPTION_MODELS[selected_model]["supports_diarization"],
-        supports_timestamps=SUPPORTED_TRANSCRIPTION_MODELS[selected_model]["supports_timestamps"],
+        supports_diarization=bool(caps["supports_diarization"]),
+        supports_timestamps=bool(caps["supports_timestamps"]),
         segments=segments,
         usage=usage_data,
         disclaimer=LANGUAGE_DISCLAIMER,

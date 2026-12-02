@@ -42,7 +42,7 @@ def _create_isolated_db(tmp_path: Path):
     return engine, SessionLocal
 
 
-def _setup_overrides(tmp_path: Path, SessionLocal, fake_client, openai_key: str = "sk-test-valid-key"):
+def _setup_overrides(tmp_path: Path, SessionLocal, fake_client, gemini_key: str = "AIzaSyTestValidGeminiKey"):
     upload_dir = tmp_path / "uploads"
     output_dir = tmp_path / "outputs"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -50,7 +50,7 @@ def _setup_overrides(tmp_path: Path, SessionLocal, fake_client, openai_key: str 
 
     test_settings = Settings(
         secret_key="level8-test-secret-key",
-        openai_api_key=openai_key,
+        gemini_api_key=gemini_key,
         temp_upload_dir=str(upload_dir),
         output_dir=str(output_dir),
     )
@@ -71,38 +71,43 @@ def test_translation_analysis_persistence_and_exports(tmp_path: Path) -> None:
     """Verify translation, punctuation/summary/keywords analysis, TXT/PDF/DOCX export, and stats."""
     engine, SessionLocal = _create_isolated_db(tmp_path)
 
-    def fake_transcribe(**_kwargs):
-        return SimpleNamespace(
-            text="hello everyone welcome to voicetext ai meeting",
-            duration=3.5,
-            segments=[
-                SimpleNamespace(
-                    id="seg_0",
-                    start=0.0,
-                    end=3.5,
-                    text="hello everyone welcome to voicetext ai meeting",
-                    speaker="A",
+    called_models = []
+
+    def fake_generate_content(**kwargs):
+        called_models.append(kwargs.get("model"))
+        contents = kwargs.get("contents")
+        if isinstance(contents, list):
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "transcript_text": "hello everyone welcome to voicetext ai meeting",
+                        "detected_language_code": "en",
+                        "duration_seconds": 3.5,
+                        "segments": [
+                            {
+                                "start": 0.0,
+                                "end": 3.5,
+                                "speaker": "A",
+                                "text": "hello everyone welcome to voicetext ai meeting",
+                            }
+                        ],
+                    }
                 )
-            ],
-        )
-
-    def fake_chat(**kwargs):
-        if kwargs.get("response_format") == {"type": "json_object"}:
-            content = json.dumps(
-                {
-                    "formatted_text": "Hello everyone. Welcome to VoiceText AI meeting.",
-                    "summary": "A brief welcome to the VoiceText AI meeting.",
-                    "keywords": ["VoiceText AI", "meeting", "welcome"],
-                }
             )
-        else:
-            content = "అందరికీ నమస్కారం. వాయిస్ టెక్స్ట్ ఏఐ సమావేశానికి స్వాగతం."
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        config = kwargs.get("config")
+        if getattr(config, "response_mime_type", None) == "application/json":
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "formatted_text": "Hello everyone. Welcome to VoiceText AI meeting.",
+                        "summary": "A brief welcome to the VoiceText AI meeting.",
+                        "keywords": ["VoiceText AI", "meeting", "welcome"],
+                    }
+                )
+            )
+        return SimpleNamespace(text="అందరికీ నమస్కారం. వాయిస్ టెక్స్ట్ ఏఐ సమావేశానికి స్వాగతం.")
 
-    fake_client = SimpleNamespace(
-        audio=SimpleNamespace(transcriptions=SimpleNamespace(create=fake_transcribe)),
-        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_chat)),
-    )
+    fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=fake_generate_content))
     _setup_overrides(tmp_path, SessionLocal, fake_client)
 
     try:
@@ -118,12 +123,11 @@ def test_translation_analysis_persistence_and_exports(tmp_path: Path) -> None:
             headers_a = {"Authorization": f"Bearer {reg_a['access_token']}"}
             headers_b = {"Authorization": f"Bearer {reg_b['access_token']}"}
 
-            # Diarized transcription
             tr = client.post(
                 "/api/transcribe",
                 headers=headers_a,
                 files={"file": ("team_sync.wav", _make_wav_bytes(3.5), "audio/wav")},
-                data={"model": "gpt-4o-transcribe-diarize"},
+                data={"model": "gemini-3.5-transcribe"},
             )
             assert tr.status_code == 200
             tr_data = tr.json()
@@ -131,7 +135,6 @@ def test_translation_analysis_persistence_and_exports(tmp_path: Path) -> None:
             assert tr_data["supports_timestamps"] is True
             tid = tr_data["id"]
 
-            # Analyze (punctuation + summary + keywords) & persist to DB
             an = client.post(
                 "/api/analyze",
                 headers=headers_a,
@@ -148,7 +151,6 @@ def test_translation_analysis_persistence_and_exports(tmp_path: Path) -> None:
             assert an_data["formatted_text"] == "Hello everyone. Welcome to VoiceText AI meeting."
             assert an_data["keywords"] == ["VoiceText AI", "meeting", "welcome"]
 
-            # Translate English -> Telugu & persist to DB
             tl = client.post(
                 "/api/translate",
                 headers=headers_a,
@@ -163,7 +165,12 @@ def test_translation_analysis_persistence_and_exports(tmp_path: Path) -> None:
             assert tl.json()["target_language_name"] == "Telugu"
             assert "నమస్కారం" in tl.json()["translated_text"]
 
-            # Cross-user authorization check on saved translate & export
+            assert called_models == [
+                "gemini-3.5-transcribe",
+                "gemini-3.8-flash",
+                "gemini-3.8-flash",
+            ]
+
             assert (
                 client.post(
                     "/api/translate",
@@ -174,7 +181,6 @@ def test_translation_analysis_persistence_and_exports(tmp_path: Path) -> None:
             )
             assert client.get(f"/api/transcriptions/{tid}/export?format=pdf", headers=headers_b).status_code == 404
 
-            # Export saved transcript in TXT, PDF, DOCX
             txt_resp = client.get(f"/api/transcriptions/{tid}/export?format=txt", headers=headers_a)
             assert txt_resp.status_code == 200
             assert "Hello everyone. Welcome to VoiceText AI meeting." in txt_resp.text
@@ -192,11 +198,10 @@ def test_translation_analysis_persistence_and_exports(tmp_path: Path) -> None:
             assert "Hello everyone. Welcome to VoiceText AI meeting." in full_doc_text
             assert "A brief welcome to the VoiceText AI meeting." in full_doc_text
 
-            # Enhanced audio duration & model usage analytics
             stats = client.get("/api/dashboard/stats", headers=headers_a).json()
             assert stats["average_audio_seconds"] == 3.5
             assert stats["longest_audio_seconds"] == 3.5
-            assert stats["model_usage"][0]["model"] == "gpt-4o-transcribe-diarize"
+            assert stats["model_usage"][0]["model"] == "gemini-3.5-transcribe"
             assert len(stats["daily_activity"]) == 1
     finally:
         app.dependency_overrides.clear()

@@ -109,9 +109,11 @@ export default function DashboardLayout({ title, subtitle, actions, children }) 
             </div>
             {health && (
               <p className="backend-status-meta">
-                Model: <code>{health.default_model}</code>
+                Transcribe: <code>{health.default_model}</code>
                 <br />
-                OpenAI Key: {health.openai_configured ? 'Configured' : 'Not Configured'}
+                Text AI: <code>{health.text_model || 'gemini-3.8-flash'}</code>
+                <br />
+                Gemini Key: {health.gemini_configured ? 'Configured' : 'Not Configured'}
               </p>
             )}
           </div>

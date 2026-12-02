@@ -30,7 +30,7 @@ const DEMO_SCENARIOS = [
     label: 'English — Product Sync',
     badge: 'Illustrative Example • en',
     format: 'MP3 • 01:42',
-    model: 'gpt-transcribe',
+    model: 'gemini-3.5-transcribe',
     detectedLanguage: 'English (en)',
     text: 'Good morning everyone. Today we are rolling out the updated VoiceText AI audio pipeline with automatic language detection and instant TXT, PDF, and DOCX exports.',
     tags: ['Auto-Detected: English', 'Online Cloud API', 'Temp Audio Deleted'],
@@ -40,7 +40,7 @@ const DEMO_SCENARIOS = [
     label: 'Telugu — Voice Note',
     badge: 'Illustrative Example • te',
     format: 'WAV • 00:54',
-    model: 'gpt-transcribe',
+    model: 'gemini-3.5-transcribe',
     detectedLanguage: 'Telugu (te)',
     text: 'నమస్కారం, ఈ రోజు సమావేశం ముఖ్యమైన అంశాలను తెలుగులో స్పష్టంగా నమోదు చేస్తున్నాము. వాయిస్ టెక్స్ట్ ఏఐ ద్వారా సులభంగా టెక్స్ట్‌గా మార్చవచ్చు.',
     tags: ['Language: Telugu (తెలుగు)', 'Unicode Script', 'Translation Ready'],
@@ -50,7 +50,7 @@ const DEMO_SCENARIOS = [
     label: 'Hindi — Lecture Clip',
     badge: 'Illustrative Example • hi',
     format: 'M4A • 02:18',
-    model: 'gpt-transcribe',
+    model: 'gemini-3.5-transcribe',
     detectedLanguage: 'Hindi (hi)',
     text: 'नमस्ते, आज के सत्र में हम ऑनलाइन एआई स्पीच-टू-टेक्स्ट तकनीक के उपयोग और बहुभाषी अनुवाद की प्रक्रिया को समझेंगे।',
     tags: ['Language: Hindi (हिन्दी)', 'Devanagari Script', 'Summary Ready'],
@@ -140,7 +140,7 @@ const WORKFLOW_STEPS = [
     step: '03',
     title: 'Online AI Transcription',
     description:
-      'Our FastAPI backend validates the audio, calls the online OpenAI Audio API, and removes the temporary file.',
+      'Our FastAPI backend validates the audio, calls the online Google Gemini API, and removes the temporary file.',
   },
   {
     step: '04',
@@ -167,7 +167,7 @@ const WHY_PILLARS = [
     icon: Zap,
     title: 'Model-Aware Accuracy',
     description:
-      'Uses OpenAI’s supported transcription, verbose timestamp, and diarization models appropriately rather than assuming identical capabilities.',
+      'Uses Google Gemini multimodal audio, speaker diarization, and transcription capabilities cleanly through backend orchestration.',
   },
   {
     icon: FileText,
@@ -324,7 +324,7 @@ export default function HomePage() {
               <div className="hero-visual-transcript">
                 <div className="hero-visual-meta">
                   <span>Detected: English (en)</span>
-                  <span>Model: gpt-transcribe</span>
+                  <span>Model: gemini-3.5-transcribe</span>
                 </div>
                 <p>
                   &ldquo;Record meetings, upload interviews, detect languages automatically, and
@@ -346,7 +346,7 @@ export default function HomePage() {
                 </h2>
                 <p className="section-description">
                   VoiceText AI combines a responsive React workspace with a secure Python FastAPI
-                  backend powered by OpenAI&apos;s online speech models. Capture microphone speech
+                  backend powered by Google Gemini&apos;s online multimodal audio models. Capture microphone speech
                   or upload audio recordings without installing local models or worrying about device
                   hardware limits.
                 </p>

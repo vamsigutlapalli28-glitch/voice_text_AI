@@ -1,4 +1,4 @@
-# Render Blueprint for VoiceText AI Backend + Managed PostgreSQL
+# Render Blueprint for VoiceText AI Backend + Managed PostgreSQL (Google Gemini Edition)
 # Import this repository in Render Dashboard -> Blueprints to deploy backend + database.
 
 databases:
@@ -32,14 +32,14 @@ services:
         fromDatabase:
           name: voicetext-ai-db
           property: connectionString
-      - key: OPENAI_API_KEY
+      - key: GEMINI_API_KEY
         sync: false
-      - key: OPENAI_TRANSCRIPTION_MODEL
-        value: gpt-transcribe
-      - key: OPENAI_DIARIZATION_MODEL
-        value: gpt-4o-transcribe-diarize
-      - key: OPENAI_CHAT_MODEL
-        value: gpt-4o-mini
+      - key: GEMINI_TRANSCRIBE_MODEL
+        value: gemini-3.5-transcribe
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "120"
       - key: CORS_ORIGINS
         sync: false
       - key: MAX_UPLOAD_SIZE_MB

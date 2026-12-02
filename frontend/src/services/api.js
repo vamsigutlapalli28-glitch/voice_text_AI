@@ -193,7 +193,7 @@ export async function exportSavedTranscription(id, format, filename = 'transcrip
 
 async function postAudioTranscription(
   endpoint,
-  { file, filename, language = 'auto', model = 'gpt-transcribe', prompt = '', onUploadProgress }
+  { file, filename, language = 'auto', model = 'gemini-3.5-transcribe', prompt = '', onUploadProgress }
 ) {
   const formData = new FormData();
   if (filename) {
@@ -205,7 +205,7 @@ async function postAudioTranscription(
   if (model) {
     formData.append('model', model);
   }
-  if (prompt && prompt.trim() && model !== 'gpt-4o-transcribe-diarize') {
+  if (prompt && prompt.trim()) {
     formData.append('prompt', prompt.trim());
   }
 

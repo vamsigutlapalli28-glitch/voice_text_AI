@@ -1,29 +1,18 @@
-"""Independent online phonetic transliteration service for Indian languages."""
+"""Independent online phonetic transliteration service for Indian languages via Google Gemini."""
 
 from datetime import datetime, timezone
-import json
-import logging
-from typing import Any, Callable, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import HTTPException, status
-import openai
-from openai import OpenAI
+from pydantic import BaseModel
 
 from config import Settings
 from schemas.transliteration import TransliterationLanguageItem, TransliterationResponse
-
-logger = logging.getLogger("voicetext_ai.transliteration")
-
-TranslitClientFactory = Callable[[Settings], OpenAI]
-
-
-def create_transliteration_openai_client(settings: Settings) -> OpenAI:
-    """Instantiate an independent OpenAI client for transliteration requests."""
-    return OpenAI(
-        api_key=settings.openai_api_key,
-        timeout=float(settings.openai_timeout_seconds),
-    )
-
+from services.gemini_service import (
+    GeminiClientFactory,
+    create_gemini_client,
+    generate_gemini_json,
+)
 
 ROMANIZATION_LANGUAGE_SPECS: Dict[str, Dict[str, str]] = {
     "te": {
@@ -124,6 +113,10 @@ for _code, _spec in ROMANIZATION_LANGUAGE_SPECS.items():
     _LANGUAGE_ALIASES[_spec["roman_label"].lower()] = _code
 
 
+class _GeminiTransliterationSchema(BaseModel):
+    romanized_text: str
+
+
 def list_romanization_languages() -> List[TransliterationLanguageItem]:
     """Return the supported Indian languages for Romanized transliteration."""
     return [
@@ -161,7 +154,7 @@ def transliterate_to_roman(
     language: str,
     settings: Settings,
     transcription_id: Optional[int] = None,
-    client_factory: TranslitClientFactory = create_transliteration_openai_client,
+    client_factory: GeminiClientFactory = create_gemini_client,
 ) -> TransliterationResponse:
     """
     Convert Indian script text into readable Latin/Roman letters without translating meaning.
@@ -169,14 +162,7 @@ def transliterate_to_roman(
     Independent from transcription and translation services.
     """
     spec = resolve_transliteration_language(language)
-
-    if not settings.openai_configured:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="OpenAI API key is not configured on the backend. Online transliteration requires OPENAI_API_KEY.",
-        )
-
-    system_prompt = (
+    system_instruction = (
         f"You are an expert phonetic transliterator for {spec['name']} ({spec['native_name']}). "
         "Convert the user's input text into natural, readable Roman/Latin letters.\n"
         "STRICT RULES:\n"
@@ -186,70 +172,23 @@ def transliterate_to_roman(
         "4. Respond strictly as a JSON object with a single key \"romanized_text\"."
     )
 
-    client = client_factory(settings)
-    try:
-        completion = client.chat.completions.create(
-            model=settings.openai_chat_model,
-            temperature=0.1,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": text},
-            ],
-        )
-    except openai.AuthenticationError as exc:
-        logger.error("OpenAI authentication failed during transliteration.")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream AI provider rejected the configured API credentials.",
-        ) from exc
-    except openai.RateLimitError as exc:
-        logger.warning("OpenAI rate limit reached during transliteration.")
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Online AI transliteration rate limit reached. Please try again shortly.",
-        ) from exc
-    except openai.APITimeoutError as exc:
-        logger.warning("OpenAI transliteration request timed out.")
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Online AI transliteration request timed out.",
-        ) from exc
-    except openai.APIConnectionError as exc:
-        logger.error("Could not connect to OpenAI API during transliteration: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Unable to reach the online AI transliteration provider.",
-        ) from exc
-    except openai.APIError as exc:
-        logger.error("OpenAI API error during transliteration: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream online AI transliteration service error.",
-        ) from exc
+    model_used = settings.effective_text_model
+    parsed = generate_gemini_json(
+        settings=settings,
+        model=model_used,
+        system_instruction=system_instruction,
+        user_prompt=text,
+        response_schema=_GeminiTransliterationSchema,
+        temperature=0.1,
+        operation="transliteration",
+        client_factory=client_factory,
+    )
 
-    choices: Any = getattr(completion, "choices", None) or []
-    if not choices:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Online AI transliteration provider returned an empty response.",
-        )
-
-    raw_content = (getattr(choices[0].message, "content", "") or "").strip()
-    try:
-        parsed = json.loads(raw_content)
-        romanized = str(parsed.get("romanized_text") or "").strip()
-    except (json.JSONDecodeError, AttributeError) as exc:
-        logger.warning("Transliteration returned non-JSON payload: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Online AI transliteration returned an invalid structured response.",
-        ) from exc
-
+    romanized = str(parsed.get("romanized_text") or "").strip()
     if not romanized:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Online AI transliteration returned empty text.",
+            detail="Online Gemini AI transliteration returned empty text.",
         )
 
     return TransliterationResponse(
@@ -259,6 +198,6 @@ def transliterate_to_roman(
         native_name=spec["native_name"],
         original_text=text,
         romanized_text=romanized,
-        model_used=settings.openai_chat_model,
+        model_used=model_used,
         created_at=datetime.now(timezone.utc),
     )

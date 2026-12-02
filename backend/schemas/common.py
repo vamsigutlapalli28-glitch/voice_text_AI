@@ -17,11 +17,12 @@ class HealthResponse(BaseModel):
         default=True,
         description="Confirms strictly online AI processing with zero offline speech engines.",
     )
-    openai_configured: bool = Field(
+    gemini_configured: bool = Field(
         ...,
-        description="Whether a non-placeholder backend OpenAI API key is present.",
+        description="Whether a non-placeholder backend Gemini API key is present.",
     )
-    default_model: str = Field(..., examples=["gpt-transcribe"])
+    default_model: str = Field(..., examples=["gemini-3.5-transcribe"])
+    text_model: str = Field(default="gemini-3.8-flash", examples=["gemini-3.8-flash"])
     storage_ready: bool = Field(..., description="Whether temporary upload/output directories exist.")
     timestamp: datetime
 

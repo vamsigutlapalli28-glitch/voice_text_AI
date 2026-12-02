@@ -1,26 +1,32 @@
 """Online AI post-processing for punctuation formatting, summarization, and keywords."""
 
 from datetime import datetime, timezone
-import json
-import logging
-from typing import List
+from typing import List, Optional
 
 from fastapi import HTTPException, status
+from pydantic import BaseModel, Field
 
 from config import Settings
 from schemas.advanced import AnalyzeTranscriptRequest, AnalyzeTranscriptResponse
-from services.transcription_service import ClientFactory, create_openai_client
-from services.translation_service import execute_openai_chat_completion
+from services.gemini_service import (
+    GeminiClientFactory,
+    create_gemini_client,
+    generate_gemini_json,
+)
 
-logger = logging.getLogger("voicetext_ai.analysis")
+
+class _GeminiAnalysisSchema(BaseModel):
+    formatted_text: Optional[str] = None
+    summary: Optional[str] = None
+    keywords: List[str] = Field(default_factory=list)
 
 
 def analyze_transcript_text(
     payload: AnalyzeTranscriptRequest,
     settings: Settings,
-    client_factory: ClientFactory = create_openai_client,
+    client_factory: GeminiClientFactory = create_gemini_client,
 ) -> AnalyzeTranscriptResponse:
-    """Run online AI punctuation formatting, summarization, and keyword extraction."""
+    """Run online Gemini AI punctuation formatting, summarization, and keyword extraction."""
     if not (payload.include_punctuation or payload.include_summary or payload.include_keywords):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -29,7 +35,7 @@ def analyze_transcript_text(
 
     instructions = [
         "Analyze the transcript provided by the user and respond strictly as a valid JSON object.",
-        "Include only the requested keys:",
+        "Include only the requested fields:",
     ]
     if payload.include_punctuation:
         instructions.append(
@@ -44,22 +50,17 @@ def analyze_transcript_text(
             '- "keywords": array of 5 to 8 concise topic keywords or key phrases extracted from the transcript.'
         )
 
-    raw_json = execute_openai_chat_completion(
+    model_used = settings.effective_text_model
+    parsed = generate_gemini_json(
         settings=settings,
-        system_prompt="\n".join(instructions),
-        user_content=payload.text,
-        json_mode=True,
+        model=model_used,
+        system_instruction="\n".join(instructions),
+        user_prompt=payload.text,
+        response_schema=_GeminiAnalysisSchema,
+        temperature=0.1,
+        operation="analysis",
         client_factory=client_factory,
     )
-
-    try:
-        parsed = json.loads(raw_json)
-    except json.JSONDecodeError as exc:
-        logger.warning("AI analysis returned non-JSON payload: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Online AI analysis returned an invalid structured response.",
-        ) from exc
 
     formatted_text = parsed.get("formatted_text") if payload.include_punctuation else None
     summary = parsed.get("summary") if payload.include_summary else None
@@ -73,6 +74,6 @@ def analyze_transcript_text(
         formatted_text=formatted_text.strip() if isinstance(formatted_text, str) else None,
         summary=summary.strip() if isinstance(summary, str) else None,
         keywords=keywords,
-        model_used=settings.openai_chat_model,
+        model_used=model_used,
         created_at=datetime.now(timezone.utc),
     )

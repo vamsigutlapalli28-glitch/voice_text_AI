@@ -31,7 +31,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     preferred_language: Mapped[str] = mapped_column(String(16), default="auto", nullable=False)
     theme_preference: Mapped[str] = mapped_column(String(32), default="dark-navy", nullable=False)
-    default_model: Mapped[str] = mapped_column(String(64), default="gpt-transcribe", nullable=False)
+    default_model: Mapped[str] = mapped_column(String(64), default="gemini-3.5-transcribe", nullable=False)
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

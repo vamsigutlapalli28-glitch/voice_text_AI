@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Loader2, LogOut, Save, Settings } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
-import { buildSpeechLanguageOptions } from '../constants/languages.js';
+import {
+  GEMINI_MODEL_OPTIONS,
+  buildSpeechLanguageOptions,
+  normalizeGeminiModel,
+} from '../constants/languages.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { extractApiErrorMessage, fetchSupportedLanguages } from '../services/api.js';
 
@@ -14,7 +18,7 @@ export default function SettingsPage() {
   const [name, setName] = useState(user?.name || '');
   const [preferredLanguage, setPreferredLanguage] = useState(user?.preferred_language || 'auto');
   const [themePreference, setThemePreference] = useState(user?.theme_preference || 'dark-navy');
-  const [defaultModel, setDefaultModel] = useState(user?.default_model || 'gpt-transcribe');
+  const [defaultModel, setDefaultModel] = useState(normalizeGeminiModel(user?.default_model));
 
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
@@ -25,7 +29,7 @@ export default function SettingsPage() {
       setName(user.name || '');
       setPreferredLanguage(user.preferred_language || 'auto');
       setThemePreference(user.theme_preference || 'dark-navy');
-      setDefaultModel(user.default_model || 'gpt-transcribe');
+      setDefaultModel(normalizeGeminiModel(user.default_model));
     }
   }, [user]);
 
@@ -122,18 +126,18 @@ export default function SettingsPage() {
             </div>
 
             <div className="form-field">
-              <label htmlFor="settings-model">Default Transcription Model</label>
+              <label htmlFor="settings-model">Default Gemini Model</label>
               <select
                 id="settings-model"
                 value={defaultModel}
                 onChange={(e) => setDefaultModel(e.target.value)}
                 className="form-control"
               >
-                <option value="gpt-transcribe">gpt-transcribe (Recommended)</option>
-                <option value="gpt-4o-transcribe">gpt-4o-transcribe</option>
-                <option value="gpt-4o-mini-transcribe">gpt-4o-mini-transcribe</option>
-                <option value="whisper-1">whisper-1 (Verbose Timestamps)</option>
-                <option value="gpt-4o-transcribe-diarize">gpt-4o-transcribe-diarize</option>
+                {GEMINI_MODEL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
           </div>

@@ -46,7 +46,7 @@ class TranscriptionResponse(BaseModel):
         le=1.0,
         description="Estimated confidence score (0.0-1.0) when provided by the selected model.",
     )
-    selected_model: str = Field(..., examples=["gpt-transcribe"])
+    selected_model: str = Field(..., examples=["gemini-3.5-transcribe"])
     audio_duration_seconds: Optional[float] = Field(default=None, ge=0.0)
     file_size_bytes: int = Field(..., ge=1)
     processing_status: str = Field(default="completed")

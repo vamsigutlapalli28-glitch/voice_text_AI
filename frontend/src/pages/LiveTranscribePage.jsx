@@ -13,8 +13,10 @@ import {
 import DashboardLayout from '../components/DashboardLayout.jsx';
 import TranscriptionResultCard from '../components/TranscriptionResultCard.jsx';
 import {
+  GEMINI_MODEL_OPTIONS,
   buildSpeechLanguageOptions,
   isRomanLanguageChoice,
+  normalizeGeminiModel,
   stripRomanSuffix,
 } from '../constants/languages.js';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -26,14 +28,6 @@ import {
   transcribeLiveAudio,
   transliterateText,
 } from '../services/api.js';
-
-const MODEL_OPTIONS = [
-  { value: 'gpt-transcribe', label: 'gpt-transcribe (Recommended • Auto Language Detection)' },
-  { value: 'gpt-4o-transcribe', label: 'gpt-4o-transcribe (High Accuracy + Confidence)' },
-  { value: 'gpt-4o-mini-transcribe', label: 'gpt-4o-mini-transcribe (Fast + Confidence)' },
-  { value: 'whisper-1', label: 'whisper-1 (Verbose Timestamps & Segments)' },
-  { value: 'gpt-4o-transcribe-diarize', label: 'gpt-4o-transcribe-diarize (Speaker Labels)' },
-];
 
 const DEFAULT_LANGUAGES = [
   { code: 'en', name: 'English', native_name: 'English' },
@@ -77,7 +71,7 @@ export default function LiveTranscribePage() {
 
   const [languages, setLanguages] = useState(DEFAULT_LANGUAGES);
   const [language, setLanguage] = useState(user?.preferred_language || 'auto');
-  const [model, setModel] = useState(user?.default_model || 'gpt-transcribe');
+  const [model, setModel] = useState(normalizeGeminiModel(user?.default_model));
   const [isProcessing, setIsProcessing] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [apiError, setApiError] = useState('');
@@ -344,14 +338,14 @@ export default function LiveTranscribePage() {
             </div>
 
             <div className="form-field">
-              <label htmlFor="live-model-select">Online AI Model</label>
+              <label htmlFor="live-model-select">Online Gemini Model</label>
               <select
                 id="live-model-select"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 className="form-control"
               >
-                {MODEL_OPTIONS.map((opt) => (
+                {GEMINI_MODEL_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -366,7 +360,7 @@ export default function LiveTranscribePage() {
                 <span>
                   {uploadProgress < 100
                     ? `Sending recording (${uploadProgress}%)...`
-                    : 'Transcribing with online OpenAI Audio API...'}
+                    : 'Transcribing with Google Gemini API...'}
                 </span>
                 <span>{uploadProgress}%</span>
               </div>

@@ -17,13 +17,14 @@ vi.mock('../services/api.js', async () => {
     ...actual,
     fetchHealth: vi.fn().mockResolvedValue({
       status: 'healthy',
-      default_model: 'gpt-transcribe',
-      openai_configured: false,
+      default_model: 'gemini-3.5-transcribe',
+      text_model: 'gemini-3.8-flash',
+      gemini_configured: false,
       online_only: true,
     }),
     fetchSupportedLanguages: vi.fn().mockResolvedValue({
       total: 8,
-      default_model: 'gpt-transcribe',
+      default_model: 'gemini-3.5-transcribe',
       disclaimer: 'Recognition accuracy varies with audio clarity.',
       languages: [
         { code: 'en', name: 'English', native_name: 'English', region: 'Global' },
@@ -56,7 +57,7 @@ describe('VoiceText AI Frontend', () => {
   it('renders landing page hero, interactive demo tabs, and FAQ accordion', async () => {
     renderWithProviders(<HomePage />);
 
-    expect(await screen.findByText(/Backend Connected \(gpt-transcribe\)/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Backend Connected \(gemini-3\.5-transcribe\)/i)).toBeInTheDocument();
     expect(screen.getByText(/Turn Your Voice Into/i)).toBeInTheDocument();
 
     const teluguTab = screen.getByRole('tab', { name: /Telugu — Voice Note/i });
@@ -141,7 +142,7 @@ describe('VoiceText AI Frontend', () => {
         email: 'asha@example.com',
         preferred_language: 'auto',
         theme_preference: 'dark-navy',
-        default_model: 'gpt-transcribe',
+        default_model: 'gemini-3.5-transcribe',
       },
     });
 
@@ -176,6 +177,11 @@ describe('VoiceText AI Frontend', () => {
     expect(select).toHaveTextContent('Telugu (Roman)');
     expect(select).toHaveTextContent('Hindi (Roman)');
     expect(select).toHaveTextContent('Gujarati (Roman)');
+
+    const modelSelect = screen.getByLabelText(/Gemini Model/i);
+    expect(modelSelect).toHaveTextContent('gemini-3.5-transcribe');
+    expect(modelSelect).toHaveTextContent('gemini-3.8-flash');
+    expect(modelSelect).not.toHaveTextContent(/gemini-4-/i);
 
     const fileInput = document.querySelector('input[type="file"]');
     const badFile = new File(['plain text'], 'notes.txt', { type: 'text/plain' });
@@ -212,7 +218,7 @@ describe('VoiceText AI Frontend', () => {
           detected_language: 'te',
           detected_language_name: 'Telugu',
           language_source: 'user-selected',
-          selected_model: 'gpt-transcribe',
+          selected_model: 'gemini-3.5-transcribe',
           transcription_mode: 'online_batch',
           audio_duration_seconds: 2.0,
           disclaimer: 'Accuracy varies.',

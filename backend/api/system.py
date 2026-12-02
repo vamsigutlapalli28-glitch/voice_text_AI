@@ -31,8 +31,9 @@ def health_check(settings: Settings = Depends(get_settings)) -> HealthResponse:
         version=settings.app_version,
         environment=settings.app_env,
         online_only=True,
-        openai_configured=settings.openai_configured,
-        default_model=settings.openai_transcription_model,
+        gemini_configured=settings.gemini_configured,
+        default_model=settings.gemini_transcribe_model,
+        text_model=settings.gemini_model,
         storage_ready=storage_ready,
         timestamp=datetime.now(timezone.utc),
     )

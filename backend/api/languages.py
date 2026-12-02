@@ -33,7 +33,7 @@ def get_languages(
 
     return LanguageListResponse(
         total=len(languages),
-        default_model=settings.openai_transcription_model,
+        default_model=settings.gemini_transcribe_model,
         disclaimer=LANGUAGE_DISCLAIMER,
         languages=languages,
     )

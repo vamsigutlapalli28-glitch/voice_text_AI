@@ -55,9 +55,10 @@ async def lifespan(_app: FastAPI):
     settings.resolved_upload_dir.mkdir(parents=True, exist_ok=True)
     settings.resolved_output_dir.mkdir(parents=True, exist_ok=True)
     logger.info(
-        "VoiceText AI backend starting | env=%s | model=%s | online_only=True",
+        "VoiceText AI backend starting | env=%s | transcribe_model=%s | text_model=%s | online_only=True",
         settings.app_env,
-        settings.openai_transcription_model,
+        settings.gemini_transcribe_model,
+        settings.gemini_model,
     )
     yield
     logger.info("VoiceText AI backend shutting down")

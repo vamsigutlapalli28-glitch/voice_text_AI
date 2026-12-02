@@ -54,7 +54,7 @@ def _setup_overrides(tmp_path: Path, TestingSessionLocal, fake_client=None):
 
     test_settings = Settings(
         secret_key="level7-test-secret-key-do-not-use-in-prod",
-        openai_api_key="sk-test-valid-key",
+        gemini_api_key="AIzaSyTestValidGeminiKey",
         temp_upload_dir=str(upload_dir),
         output_dir=str(output_dir),
     )
@@ -141,7 +141,7 @@ def test_register_login_profile_settings_and_logout_invalidation(tmp_path: Path)
                     "name": "Asha K.",
                     "preferred_language": "te",
                     "theme_preference": "midnight-indigo",
-                    "default_model": "gpt-4o-transcribe",
+                    "default_model": "gemini-3.5-transcribe",
                 },
             )
             assert updated.status_code == 200
@@ -162,17 +162,19 @@ def test_register_login_profile_settings_and_logout_invalidation(tmp_path: Path)
 
 def test_user_transcript_persistence_isolation_search_and_delete(tmp_path: Path) -> None:
     """Verify private transcript ownership, filters, dashboard stats, and safe deletion."""
+    import json
+
     engine, SessionLocal = _create_isolated_db(tmp_path)
 
-    def fake_handler(**kwargs):
-        lang = kwargs.get("language") or "en"
-        if lang == "te":
-            return SimpleNamespace(text="నమస్కారం వాయిస్ టెక్స్ట్", languages=[SimpleNamespace(code="te")])
-        return SimpleNamespace(text="Quarterly architecture review meeting", languages=[SimpleNamespace(code="en")])
+    def fake_generate_content(**kwargs):
+        prompt = kwargs["contents"][0]
+        if "(te)" in prompt:
+            payload = {"transcript_text": "నమస్కారం వాయిస్ టెక్స్ట్", "detected_language_code": "te", "segments": []}
+        else:
+            payload = {"transcript_text": "Quarterly architecture review meeting", "detected_language_code": "en", "segments": []}
+        return SimpleNamespace(text=json.dumps(payload))
 
-    fake_client = SimpleNamespace(
-        audio=SimpleNamespace(transcriptions=SimpleNamespace(create=fake_handler))
-    )
+    fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=fake_generate_content))
     _setup_overrides(tmp_path, SessionLocal, fake_client=fake_client)
 
     try:

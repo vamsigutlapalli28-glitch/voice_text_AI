@@ -26,9 +26,9 @@ def test_health_endpoint_and_no_secret_leakage() -> None:
     assert data["status"] == "healthy"
     assert data["online_only"] is True
     assert data["storage_ready"] is True
-    assert isinstance(data["openai_configured"], bool)
+    assert isinstance(data["gemini_configured"], bool)
     assert "secret_key" not in data
-    assert "openai_api_key" not in data
+    assert "gemini_api_key" not in data
 
 
 def test_languages_endpoint_and_search_filter() -> None:
@@ -125,15 +125,15 @@ def test_cors_headers_for_allowed_origin() -> None:
 def test_settings_helpers() -> None:
     """Verify Settings derived helpers parse extensions, sizes, and API key checks."""
     s = Settings(
-        openai_api_key="your-openai-api-key-here",
+        gemini_api_key="your-gemini-api-key-here",
         max_upload_size_mb=10,
         allowed_audio_extensions="MP3, wav , .m4a",
         cors_origins="http://localhost:5173, https://voicetext.example.com",
     )
-    assert s.openai_configured is False
+    assert s.gemini_configured is False
     assert s.max_upload_size_bytes == 10 * 1024 * 1024
     assert s.allowed_extensions_set == {"mp3", "wav", "m4a"}
     assert s.cors_origins_list == ["http://localhost:5173", "https://voicetext.example.com"]
 
-    configured = Settings(openai_api_key="sk-test-example-value")
-    assert configured.openai_configured is True
+    configured = Settings(gemini_api_key="AIzaSyTestExampleKeyValue")
+    assert configured.gemini_configured is True

@@ -8,9 +8,8 @@ from types import SimpleNamespace
 import wave
 
 from fastapi.testclient import TestClient
-import httpx
+from google.genai import errors as genai_errors
 from jose import jwt
-import openai
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
@@ -57,7 +56,7 @@ def _setup_overrides(tmp_path: Path, SessionLocal, fake_client=None, secret_key=
 
     test_settings = Settings(
         secret_key=secret_key,
-        openai_api_key="sk-test-never-leak-this-secret",
+        gemini_api_key="AIzaSyTestNeverLeakThisSecret",
         temp_upload_dir=str(upload_dir),
         output_dir=str(output_dir),
     )
@@ -76,10 +75,11 @@ def _setup_overrides(tmp_path: Path, SessionLocal, fake_client=None, secret_key=
     return test_settings
 
 
-def test_architecture_rules_no_offline_models_or_frontend_secrets() -> None:
-    """Verify online-only dependencies, no CSS frameworks, and zero secrets in frontend."""
+def test_architecture_rules_gemini_only_no_openai_or_frontend_secrets() -> None:
+    """Verify google-genai only (no openai/offline libs), no CSS frameworks, and zero frontend secrets."""
     req_text = (BACKEND_DIR / "requirements.txt").read_text(encoding="utf-8").lower()
-    for forbidden_pkg in ("faster-whisper", "openai-whisper", "vosk", "speechrecognition", "pocketsphinx"):
+    assert "google-genai" in req_text
+    for forbidden_pkg in ("openai", "faster-whisper", "openai-whisper", "vosk", "speechrecognition", "pocketsphinx"):
         assert forbidden_pkg not in req_text
 
     pkg_json = json.loads((FRONTEND_DIR / "package.json").read_text(encoding="utf-8"))
@@ -90,8 +90,9 @@ def test_architecture_rules_no_offline_models_or_frontend_secrets() -> None:
     for src_file in (FRONTEND_DIR / "src").rglob("*"):
         if src_file.is_file() and src_file.suffix in {".js", ".jsx", ".css", ".html"}:
             content = src_file.read_text(encoding="utf-8")
+            assert "GEMINI_API_KEY" not in content
             assert "OPENAI_API_KEY" not in content
-            assert "sk-proj-" not in content
+            assert "AIzaSy" not in content
 
 
 def test_jwt_tampering_expiration_and_cors_rejection(tmp_path: Path) -> None:
@@ -136,21 +137,20 @@ def test_jwt_tampering_expiration_and_cors_rejection(tmp_path: Path) -> None:
         engine.dispose()
 
 
-def test_openai_error_handling_never_leaks_api_key(tmp_path: Path) -> None:
-    """Verify upstream OpenAI exceptions map cleanly without leaking secrets."""
+def test_gemini_error_handling_never_leaks_api_key(tmp_path: Path) -> None:
+    """Verify upstream Gemini exceptions map cleanly without leaking secrets."""
     engine, SessionLocal = _create_isolated_db(tmp_path)
-    req = httpx.Request("POST", "https://api.openai.com/v1/audio/transcriptions")
 
     for exc_factory, expected_status in (
-        (lambda: openai.AuthenticationError("bad key", response=httpx.Response(401, request=req), body=None), 502),
-        (lambda: openai.APITimeoutError(request=req), 504),
-        (lambda: openai.APIConnectionError(request=req), 502),
-        (lambda: openai.BadRequestError("invalid audio", response=httpx.Response(400, request=req), body=None), 400),
+        (lambda: genai_errors.ClientError(403, {"error": {"message": "API key invalid", "status": "PERMISSION_DENIED"}}), 502),
+        (lambda: genai_errors.ClientError(429, {"error": {"message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}}), 429),
+        (lambda: genai_errors.ClientError(400, {"error": {"message": "Invalid audio", "status": "INVALID_ARGUMENT"}}), 400),
+        (lambda: TimeoutError("timed out"), 504),
     ):
         def _raise(**_kwargs):
             raise exc_factory()
 
-        fake_client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=_raise)))
+        fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=_raise))
         settings = _setup_overrides(tmp_path, SessionLocal, fake_client=fake_client)
 
         with TestClient(app) as client:
@@ -159,7 +159,7 @@ def test_openai_error_handling_never_leaks_api_key(tmp_path: Path) -> None:
                 files={"file": ("clip.wav", _make_wav_bytes(), "audio/wav")},
             )
         assert resp.status_code == expected_status
-        assert settings.openai_api_key not in resp.text
+        assert settings.gemini_api_key not in resp.text
 
     app.dependency_overrides.clear()
     engine.dispose()
@@ -169,37 +169,32 @@ def test_full_end_to_end_backend_lifecycle_and_sqli_safety(tmp_path: Path) -> No
     """End-to-end flow: register -> login -> transcribe -> analyze -> translate -> export -> stats -> delete -> logout."""
     engine, SessionLocal = _create_isolated_db(tmp_path)
 
-    def fake_transcribe(**_kwargs):
-        return SimpleNamespace(
-            text="voice text ai integration test transcript",
-            languages=[SimpleNamespace(code="en")],
-        )
-
-    def fake_chat(**kwargs):
-        if kwargs.get("response_format") == {"type": "json_object"}:
+    def fake_generate_content(**kwargs):
+        contents = kwargs.get("contents")
+        if isinstance(contents, list):
             return SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        message=SimpleNamespace(
-                            content=json.dumps(
-                                {
-                                    "formatted_text": "VoiceText AI integration test transcript.",
-                                    "summary": "Integration test verification.",
-                                    "keywords": ["VoiceText AI", "integration"],
-                                }
-                            )
-                        )
-                    )
-                ]
+                text=json.dumps(
+                    {
+                        "transcript_text": "voice text ai integration test transcript",
+                        "detected_language_code": "en",
+                        "segments": [],
+                    }
+                )
             )
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="వాయిస్ టెక్స్ట్ ఏఐ ఇంటిగ్రేషన్ పరీక్ష."))]
-        )
+        config = kwargs.get("config")
+        if getattr(config, "response_mime_type", None) == "application/json":
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "formatted_text": "VoiceText AI integration test transcript.",
+                        "summary": "Integration test verification.",
+                        "keywords": ["VoiceText AI", "integration"],
+                    }
+                )
+            )
+        return SimpleNamespace(text="వాయిస్ టెక్స్ట్ ఏఐ ఇంటిగ్రేషన్ పరీక్ష.")
 
-    fake_client = SimpleNamespace(
-        audio=SimpleNamespace(transcriptions=SimpleNamespace(create=fake_transcribe)),
-        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_chat)),
-    )
+    fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=fake_generate_content))
     _setup_overrides(tmp_path, SessionLocal, fake_client=fake_client)
 
     try:
@@ -217,7 +212,6 @@ def test_full_end_to_end_backend_lifecycle_and_sqli_safety(tmp_path: Path) -> No
             assert login.status_code == 200
             headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-            # Transcribe & persist
             tr = client.post(
                 "/api/transcribe",
                 headers=headers,
@@ -226,7 +220,6 @@ def test_full_end_to_end_backend_lifecycle_and_sqli_safety(tmp_path: Path) -> No
             assert tr.status_code == 200
             tid = tr.json()["id"]
 
-            # Analyze & Translate
             assert client.post(
                 "/api/analyze",
                 headers=headers,
@@ -239,26 +232,21 @@ def test_full_end_to_end_backend_lifecycle_and_sqli_safety(tmp_path: Path) -> No
                 json={"text": "VoiceText AI integration test transcript.", "target_language": "te", "transcription_id": tid},
             ).status_code == 200
 
-            # SQL injection attempt in search query returns 0 rows safely
             sqli = client.get("/api/transcriptions?search=' OR 1=1; --", headers=headers)
             assert sqli.status_code == 200
             assert sqli.json()["total"] == 0
 
-            # Export PDF
             pdf = client.get(f"/api/transcriptions/{tid}/export?format=pdf", headers=headers)
             assert pdf.status_code == 200
             assert pdf.content.startswith(b"%PDF-")
 
-            # Dashboard stats
             stats = client.get("/api/dashboard/stats", headers=headers).json()
             assert stats["total_transcriptions"] == 1
             assert stats["total_audio_seconds"] == 2.0
 
-            # Delete & verify stats reconciled
             assert client.delete(f"/api/transcriptions/{tid}", headers=headers).status_code == 200
             assert client.get("/api/dashboard/stats", headers=headers).json()["total_transcriptions"] == 0
 
-            # Logout invalidates JWT
             assert client.post("/api/auth/logout", headers=headers).status_code == 200
             assert client.get("/api/dashboard/stats", headers=headers).status_code == 401
     finally:

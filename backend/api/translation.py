@@ -1,4 +1,4 @@
-"""Online AI transcript translation API routes."""
+"""Online AI transcript translation API routes powered by Google Gemini."""
 
 from typing import Optional
 
@@ -12,8 +12,8 @@ from database.models import TranscriptionMetadata, User
 from schemas.advanced import TranslationResponse
 from schemas.common import TranslationRequest
 from security.auth_security import get_optional_current_user
+from services.gemini_service import GeminiClientFactory
 from services.history_service import get_user_transcription_by_id
-from services.transcription_service import ClientFactory
 from services.translation_service import translate_transcript_text
 
 router = APIRouter(prefix="/api", tags=["Translation"])
@@ -23,12 +23,12 @@ router = APIRouter(prefix="/api", tags=["Translation"])
     "/translate",
     response_model=TranslationResponse,
     summary="Translate transcribed text",
-    description="Translates transcribed text into the selected target language via online OpenAI API.",
+    description="Translates transcribed text into the selected target language via online Google Gemini API.",
 )
 def translate_text(
     payload: TranslationRequest,
     settings: Settings = Depends(get_settings),
-    client_factory: ClientFactory = Depends(get_client_factory),
+    client_factory: GeminiClientFactory = Depends(get_client_factory),
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
 ) -> TranslationResponse:

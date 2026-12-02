@@ -1,6 +1,6 @@
 # VoiceText AI
 
-**VoiceText AI** is an online-only, AI-powered multilingual Speech-to-Text SaaS web application built with **React + Vite** (pure CSS3) and **FastAPI** (Python 3), backed by **PostgreSQL** and the **OpenAI Audio & Chat APIs**.
+**VoiceText AI** is an online-only, AI-powered multilingual Speech-to-Text SaaS web application built with **React + Vite** (pure CSS3) and **FastAPI** (Python 3), backed by **PostgreSQL** and the **Google Gemini API (`google-genai`)**.
 
 ---
 
@@ -8,7 +8,7 @@
 
 ```
 VoiceTextAI/
-├── backend/              # FastAPI app, services, SQLAlchemy models, Alembic, security, pytest
+├── backend/              # FastAPI app, Gemini services, SQLAlchemy models, Alembic, security, pytest
 ├── frontend/             # React + Vite SPA, modular pure CSS3, Vitest suite, vercel.json
 ├── uploads/              # Temporary audio staging directory (auto-cleaned after processing)
 ├── outputs/              # Temporary export directory
@@ -21,7 +21,7 @@ VoiceTextAI/
 
 ## Local Development Setup
 
-### 1. Backend (FastAPI + PostgreSQL)
+### 1. Backend (FastAPI + PostgreSQL + Google Gemini)
 
 ```powershell
 cd backend
@@ -29,7 +29,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 copy .env.example .env
-# Edit backend/.env with DATABASE_URL, SECRET_KEY, and OPENAI_API_KEY
+# Edit backend/.env with DATABASE_URL, SECRET_KEY, GEMINI_API_KEY, GEMINI_TRANSCRIBE_MODEL, and GEMINI_MODEL
 alembic upgrade head
 uvicorn main:app --reload --port 8000
 ```
@@ -62,14 +62,13 @@ npm run build
 
 ### Step 1: Push to GitHub
 
-1. Initialize and push from `VoiceTextAI/`:
-   ```powershell
-   git add .
-   git commit -m "Initial VoiceText AI production release"
-   git remote add origin https://github.com/<your-username>/voicetext-ai.git
-   git branch -M main
-   git push -u origin main
-   ```
+```powershell
+git add .
+git commit -m "VoiceText AI Gemini release"
+git remote add origin https://github.com/<your-username>/voicetext-ai.git
+git branch -M main
+git push -u origin main
+```
 
 ### Step 2: Deploy Backend & PostgreSQL on Render
 
@@ -82,7 +81,10 @@ npm run build
    - `DEBUG=false`
    - `SECRET_KEY=<strong-random-64-char-secret>`
    - `DATABASE_URL=<Render PostgreSQL Internal Connection String>`
-   - `OPENAI_API_KEY=<your-openai-api-key>`
+   - `GEMINI_API_KEY=<your-google-gemini-api-key>`
+   - `GEMINI_TRANSCRIBE_MODEL=gemini-3.5-transcribe`
+   - `GEMINI_MODEL=gemini-3.8-flash`
+   - `GEMINI_TIMEOUT_SECONDS=120`
    - `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`
 
 ### Step 3: Deploy Frontend on Vercel
@@ -92,14 +94,14 @@ npm run build
 3. Set Vercel environment variable:
    - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
 4. Deploy and verify:
-   - `GET https://<your-render-service>.onrender.com/api/health` returns `200` (`online_only: true`, `openai_configured: true`).
-   - Open `https://<your-vercel-app>.vercel.app`, register an account, upload an audio file, test live microphone capture, and verify history/export persistence.
+   - `GET https://<your-render-service>.onrender.com/api/health` returns `200` (`online_only: true`, `gemini_configured: true`).
+   - Open `https://<your-vercel-app>.vercel.app`, register an account, upload an audio file, test live microphone capture, Romanized Indian transliteration, translation, history, and TXT/PDF/DOCX exports.
 
 ---
 
 ## Security & Architecture Guarantees
 
-- **Online-Only AI**: No local Whisper, Faster-Whisper, or offline speech recognition engines.
-- **Secret Isolation**: `OPENAI_API_KEY` and `SECRET_KEY` live exclusively in backend environment variables.
-- **Zero Raw Audio Retention**: Uploaded/recorded audio clips are staged under randomized UUID names and deleted immediately after processing.
+- **Online-Only AI**: Powered strictly by Google Gemini via `google-genai`; no local Whisper, Faster-Whisper, or offline speech recognition engines.
+- **Secret Isolation**: `GEMINI_API_KEY` and `SECRET_KEY` live exclusively in backend environment variables.
+- **Zero Raw Audio Retention**: Uploaded/recorded audio clips are staged under randomized UUID names and deleted immediately after processing (including temporary Gemini Files API cleanups).
 - **User Authorization**: All history, dashboard, and export routes enforce JWT verification and per-user ownership checks.

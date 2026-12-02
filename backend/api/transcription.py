@@ -1,4 +1,4 @@
-"""Transcription API routes powered by the online OpenAI Audio API and PostgreSQL."""
+"""Transcription API routes powered by the online Google Gemini API and PostgreSQL."""
 
 from datetime import date
 from typing import Literal, Optional, Set
@@ -28,6 +28,7 @@ from services.audio_service import (
     stage_audio_upload,
 )
 from services.export_service import generate_export_document
+from services.gemini_service import GeminiClientFactory, create_gemini_client
 from services.history_service import (
     delete_user_transcription,
     get_user_transcription_by_id,
@@ -35,18 +36,14 @@ from services.history_service import (
     save_user_transcription,
     to_transcription_detail,
 )
-from services.transcription_service import (
-    ClientFactory,
-    create_openai_client,
-    transcribe_audio_file,
-)
+from services.transcription_service import transcribe_audio_file
 
 router = APIRouter(prefix="/api", tags=["Transcription"])
 
 
-def get_client_factory() -> ClientFactory:
-    """FastAPI dependency returning the OpenAI client factory (overridable in tests)."""
-    return create_openai_client
+def get_client_factory() -> GeminiClientFactory:
+    """FastAPI dependency returning the Gemini client factory (overridable in tests)."""
+    return create_gemini_client
 
 
 async def _handle_audio_transcription(
@@ -55,13 +52,13 @@ async def _handle_audio_transcription(
     model: Optional[str],
     prompt: Optional[str],
     settings: Settings,
-    client_factory: ClientFactory,
+    client_factory: GeminiClientFactory,
     allowed_extensions: Set[str],
     transcription_mode: str,
     db: Session,
     current_user: Optional[User],
 ) -> TranscriptionResponse:
-    """Validate, stage, transcribe online, persist if authenticated, and clean up."""
+    """Validate, stage, transcribe online with Gemini, persist if authenticated, and clean up."""
     async with stage_audio_upload(
         upload=file,
         settings=settings,
@@ -90,20 +87,20 @@ async def _handle_audio_transcription(
     summary="Transcribe an uploaded audio file",
     description=(
         "Validates an uploaded audio file (MP3, WAV, M4A, FLAC, OGG), sends it to the online "
-        "OpenAI Audio API, cleans up the temp file, and persists history when authenticated."
+        "Google Gemini API, cleans up the temp file, and persists history when authenticated."
     ),
 )
 async def transcribe_audio(
     file: UploadFile = File(..., description="Audio recording (mp3, wav, m4a, flac, ogg)"),
     language: Optional[str] = Form(default=None, description="ISO-639-1 code (e.g. en, te, hi) or 'auto'"),
-    model: Optional[str] = Form(default=None, description="Online OpenAI transcription model"),
-    prompt: Optional[str] = Form(default=None, description="Optional context prompt for supported models"),
+    model: Optional[str] = Form(default=None, description="Online Gemini model"),
+    prompt: Optional[str] = Form(default=None, description="Optional context prompt"),
     settings: Settings = Depends(get_settings),
-    client_factory: ClientFactory = Depends(get_client_factory),
+    client_factory: GeminiClientFactory = Depends(get_client_factory),
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
 ) -> TranscriptionResponse:
-    """Upload audio for online AI transcription."""
+    """Upload audio for online Gemini AI transcription."""
     return await _handle_audio_transcription(
         file=file,
         language=language,
@@ -124,20 +121,20 @@ async def transcribe_audio(
     summary="Transcribe recorded microphone audio",
     description=(
         "Receives a browser-recorded microphone audio clip (WebM, OGG, WAV, MP3, M4A, FLAC) "
-        "and transcribes it via the online OpenAI Audio API in batch mode."
+        "and transcribes it via the online Google Gemini API in batch mode."
     ),
 )
 async def transcribe_live_recording(
     file: UploadFile = File(..., description="Microphone audio clip (webm, ogg, wav, mp3, m4a, flac)"),
     language: Optional[str] = Form(default=None, description="ISO-639-1 code (e.g. en, te, hi) or 'auto'"),
-    model: Optional[str] = Form(default=None, description="Online OpenAI transcription model"),
+    model: Optional[str] = Form(default=None, description="Online Gemini model"),
     prompt: Optional[str] = Form(default=None, description="Optional context prompt"),
     settings: Settings = Depends(get_settings),
-    client_factory: ClientFactory = Depends(get_client_factory),
+    client_factory: GeminiClientFactory = Depends(get_client_factory),
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
 ) -> TranscriptionResponse:
-    """Transcribe browser MediaRecorder audio clip via online batch processing."""
+    """Transcribe browser MediaRecorder audio clip via online Gemini batch processing."""
     return await _handle_audio_transcription(
         file=file,
         language=language,
@@ -229,11 +226,11 @@ def delete_transcription(
 def analyze_transcript(
     payload: AnalyzeTranscriptRequest,
     settings: Settings = Depends(get_settings),
-    client_factory: ClientFactory = Depends(get_client_factory),
+    client_factory: GeminiClientFactory = Depends(get_client_factory),
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
 ) -> AnalyzeTranscriptResponse:
-    """Run online AI post-processing (punctuation, summary, keywords) on a transcript."""
+    """Run online Gemini AI post-processing (punctuation, summary, keywords) on a transcript."""
     record = None
     if payload.transcription_id is not None:
         if current_user is None:
