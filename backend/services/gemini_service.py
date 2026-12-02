@@ -17,6 +17,7 @@ logger = logging.getLogger("voicetext_ai.gemini")
 
 GeminiClientFactory = Callable[[Settings], Any]
 
+GEMINI_API_VERSION = "v1beta"
 INLINE_AUDIO_THRESHOLD_BYTES = 18 * 1024 * 1024  # 18 MiB inline limit; larger files use Files API
 
 AUDIO_MIME_BY_EXTENSION: Dict[str, str] = {
@@ -29,11 +30,22 @@ AUDIO_MIME_BY_EXTENSION: Dict[str, str] = {
 }
 
 
-def create_gemini_client(settings: Settings) -> genai.Client:
-    """Instantiate an authenticated Google Gen AI SDK client using backend-only settings."""
+def create_gemini_client(
+    settings: Settings,
+    *,
+    http_client: Optional[httpx.Client] = None,
+) -> genai.Client:
+    """Instantiate an authenticated Google Gen AI SDK client using the v1beta endpoint."""
+    http_options_kwargs: Dict[str, Any] = {
+        "api_version": GEMINI_API_VERSION,
+        "timeout": int(settings.gemini_timeout_seconds) * 1000,
+    }
+    if http_client is not None:
+        http_options_kwargs["httpx_client"] = http_client
+
     return genai.Client(
         api_key=settings.gemini_api_key,
-        http_options=types.HttpOptions(timeout=int(settings.gemini_timeout_seconds) * 1000),
+        http_options=types.HttpOptions(**http_options_kwargs),
     )
 
 

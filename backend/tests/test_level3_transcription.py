@@ -7,15 +7,19 @@ from types import SimpleNamespace
 import wave
 
 from fastapi.testclient import TestClient
-from google import genai
 from google.genai import errors as genai_errors
-from google.genai import types as genai_types
 import httpx
 
 from api.transcription import get_client_factory
 from config import Settings, get_settings
 from main import app
-from services.gemini_service import generate_gemini_audio_json, generate_gemini_json, generate_gemini_text
+from services.gemini_service import (
+    GEMINI_API_VERSION,
+    create_gemini_client,
+    generate_gemini_audio_json,
+    generate_gemini_json,
+    generate_gemini_text,
+)
 
 
 def _make_wav_bytes(duration_seconds: float = 0.5, sample_rate: int = 8000) -> bytes:
@@ -346,17 +350,19 @@ def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
             },
         )
 
-    transport = httpx.MockTransport(mock_handler)
-    sdk_httpx = httpx.Client(transport=transport)
-    real_sdk_client = genai.Client(
-        api_key="test-wire-structure-key",
-        http_options=genai_types.HttpOptions(httpx_client=sdk_httpx),
-    )
     settings = Settings(
-        gemini_api_key="test-wire-structure-key",
+        gemini_api_key="AIzaSyTestWireStructureKey000",
         gemini_transcribe_model="gemini-3.5-transcribe",
         gemini_model="gemini-3.8-flash",
     )
+
+    default_client = create_gemini_client(settings)
+    assert default_client._api_client._http_options.api_version == GEMINI_API_VERSION
+    assert default_client._api_client._http_options.api_version == "v1beta"
+
+    transport = httpx.MockTransport(mock_handler)
+    sdk_httpx = httpx.Client(transport=transport)
+    real_sdk_client = create_gemini_client(settings, http_client=sdk_httpx)
 
     audio_file = tmp_path / "wire_sample.wav"
     audio_bytes = _make_wav_bytes(0.5)
@@ -394,10 +400,13 @@ def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
     assert translated_text == "Namaste wire check."
 
     assert len(captured_requests) == 3
+    for req in captured_requests:
+        assert req["path"].startswith("/v1beta/")
+        assert not req["path"].startswith("/v1/")
 
     audio_req, json_req, text_req = captured_requests
     assert audio_req["method"] == "POST"
-    assert audio_req["path"].endswith("/models/gemini-3.5-transcribe:generateContent")
+    assert audio_req["path"] == "/v1beta/models/gemini-3.5-transcribe:generateContent"
     audio_parts = audio_req["body"]["contents"][0]["parts"]
     assert any(
         "inlineData" in part
@@ -407,9 +416,9 @@ def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
     assert audio_req["body"]["generationConfig"]["responseMimeType"] == "application/json"
 
     assert json_req["method"] == "POST"
-    assert json_req["path"].endswith("/models/gemini-3.8-flash:generateContent")
+    assert json_req["path"] == "/v1beta/models/gemini-3.8-flash:generateContent"
     assert json_req["body"]["generationConfig"]["responseMimeType"] == "application/json"
 
     assert text_req["method"] == "POST"
-    assert text_req["path"].endswith("/models/gemini-3.8-flash:generateContent")
+    assert text_req["path"] == "/v1beta/models/gemini-3.8-flash:generateContent"
     assert "systemInstruction" in text_req["body"]
