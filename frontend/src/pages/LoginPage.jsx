@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle, AudioLines, Loader2, LogIn } from 'lucide-react';
 import Navbar from '../components/Navbar.jsx';
 import Footer from '../components/Footer.jsx';
+import Tilt3DCard from '../components/3d/Tilt3DCard.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { extractApiErrorMessage } from '../services/api.js';
+
+const Scene3DBackground = lazy(() => import('../components/3d/Scene3DBackground.jsx'));
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -38,9 +41,12 @@ export default function LoginPage() {
 
   return (
     <div className="app-shell">
+      <Suspense fallback={null}>
+        <Scene3DBackground />
+      </Suspense>
       <Navbar />
       <main className="container auth-main">
-        <section className="card auth-card" aria-label="Sign in form">
+        <Tilt3DCard as="section" className="auth-card" intensity={4} aria-label="Sign in form">
           <div className="auth-header">
             <span className="navbar-logo-badge" aria-hidden="true">
               <AudioLines size={20} />
@@ -103,7 +109,7 @@ export default function LoginPage() {
           <p className="auth-footer-link">
             Don&apos;t have an account? <Link to="/register">Create one</Link>
           </p>
-        </section>
+        </Tilt3DCard>
       </main>
       <Footer />
     </div>

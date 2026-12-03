@@ -16,12 +16,13 @@ from services.gemini_service import (
     create_gemini_client,
     generate_gemini_audio_json,
     generate_gemini_audio_transcription,
+    generate_gemini_diarized_audio,
     generate_gemini_json,
     get_correlation_id,
     resolve_audio_mime_type,
 )
 from services.language_service import LANGUAGE_DISCLAIMER, resolve_language_metadata
-from services.speaker_service import parse_plain_text_speaker_turns
+from services.speaker_service import UNATTRIBUTED_KEY, parse_diarized_segments, parse_plain_text_speaker_turns
 
 logger = logging.getLogger("voicetext_ai.transcription")
 
@@ -267,21 +268,34 @@ def transcribe_audio_file(
         raw_duration = validated.duration_seconds
         segments = _normalize_segments([seg.model_dump() for seg in validated.segments])
     else:
-        user_prompt = _build_plain_user_prompt(
-            explicit_iso_lang=explicit_iso_lang,
-            explicit_lang_name=explicit_lang_name,
-            prompt=prompt,
-        )
-        extracted = generate_gemini_audio_transcription(
-            settings=settings,
-            model=selected_model,
-            audio_path=staged_audio.temp_path,
-            mime_type=mime_type,
-            file_size_bytes=staged_audio.file_size_bytes,
-            user_prompt=user_prompt,
-            operation="audio_transcription",
-            client_factory=client_factory,
-        )
+        is_live_mode = transcription_mode == "online_microphone_batch"
+        if not is_live_mode and caps.get("supports_diarization"):
+            extracted = generate_gemini_diarized_audio(
+                settings=settings,
+                model=selected_model,
+                audio_path=staged_audio.temp_path,
+                mime_type=mime_type,
+                file_size_bytes=staged_audio.file_size_bytes,
+                language_hint=explicit_iso_lang,
+                operation="audio_transcription_diarized",
+                client_factory=client_factory,
+            )
+        else:
+            user_prompt = _build_plain_user_prompt(
+                explicit_iso_lang=explicit_iso_lang,
+                explicit_lang_name=explicit_lang_name,
+                prompt=prompt,
+            )
+            extracted = generate_gemini_audio_transcription(
+                settings=settings,
+                model=selected_model,
+                audio_path=staged_audio.temp_path,
+                mime_type=mime_type,
+                file_size_bytes=staged_audio.file_size_bytes,
+                user_prompt=user_prompt,
+                operation="audio_transcription",
+                client_factory=client_factory,
+            )
         usage_data = extracted.usage
         json_payload = _try_parse_json_transcript(extracted.text)
 
@@ -297,16 +311,41 @@ def transcribe_audio_file(
             raw_duration = json_payload.get("duration_seconds")
             segments = _normalize_segments(json_payload.get("segments"))
         else:
-            transcript_text = extracted.text.strip()
             raw_det_lang = extracted.language_code
-            segments = _normalize_segments(extracted.segments)
-            if not segments:
-                text_rows, has_speaker_labels = parse_plain_text_speaker_turns(transcript_text)
-                if has_speaker_labels:
-                    segments = _normalize_segments(text_rows)
+            parsed = parse_diarized_segments(
+                extracted,
+                settings=settings,
+                explicit_language=explicit_iso_lang,
+                skip_language_ai=True,
+                client_factory=client_factory,
+            )
+            if not raw_det_lang:
+                for pseg in parsed.segments:
+                    if pseg.detected_language:
+                        raw_det_lang = pseg.detected_language
+                        break
 
-            # Use the text model (gemini-3.8-flash) for validated JSON language/segment structuring
-            # when language auto-detection is needed and the audio response returned plain text.
+            segments = [
+                TranscriptSegment(
+                    id=idx,
+                    start=pseg.start_time,
+                    end=pseg.end_time,
+                    text=pseg.original_text,
+                    speaker=None if pseg.speaker_key == UNATTRIBUTED_KEY else pseg.speaker_label,
+                )
+                for idx, pseg in enumerate(parsed.segments)
+            ]
+
+            if not parsed.speaker_attribution_missing and len(parsed.segments) >= 2:
+                transcript_text = "\n\n".join(
+                    f"{pseg.speaker_label}: {pseg.original_text}"
+                    for pseg in parsed.segments
+                ).strip()
+            else:
+                transcript_text = extracted.text.strip()
+
+            # Optional text-model metadata enrichment ONLY when language auto-detection is needed
+            # and audio response lacked language metadata; never fails completed transcription on 429/5xx.
             if not explicit_iso_lang and not raw_det_lang:
                 try:
                     structured_lang, structured_segments = _structure_transcript_with_text_model(
@@ -317,7 +356,7 @@ def transcribe_audio_file(
                     )
                     if structured_lang:
                         raw_det_lang = structured_lang
-                    if not segments and structured_segments:
+                    if not any(seg.speaker for seg in segments) and any(seg.speaker for seg in structured_segments):
                         segments = structured_segments
                 except HTTPException as struct_exc:
                     logger.warning(

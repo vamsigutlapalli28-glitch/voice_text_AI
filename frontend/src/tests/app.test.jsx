@@ -5,8 +5,11 @@ import { AuthProvider } from '../context/AuthContext.jsx';
 import ProtectedRoute from '../components/ProtectedRoute.jsx';
 import TranscriptionResultCard from '../components/TranscriptionResultCard.jsx';
 import HomePage from '../pages/HomePage.jsx';
+import DashboardPage from '../pages/DashboardPage.jsx';
+import HistoryPage from '../pages/HistoryPage.jsx';
 import LoginPage from '../pages/LoginPage.jsx';
 import RegisterPage from '../pages/RegisterPage.jsx';
+import SettingsPage from '../pages/SettingsPage.jsx';
 import TranscribePage from '../pages/TranscribePage.jsx';
 import LiveTranscribePage from '../pages/LiveTranscribePage.jsx';
 import * as apiService from '../services/api.js';
@@ -38,6 +41,30 @@ vi.mock('../services/api.js', async () => {
     transcribeAudioFile: vi.fn(),
     transliterateText: vi.fn(),
     translateTranscript: vi.fn(),
+    fetchDashboardStats: vi.fn().mockResolvedValue({
+      total_transcriptions: 4,
+      total_words: 420,
+      total_audio_seconds: 125,
+      average_audio_seconds: 31,
+      longest_audio_seconds: 65,
+      language_count: 2,
+      recent_transcriptions: [
+        {
+          id: 1,
+          filename: 'sync_call.wav',
+          detected_language: 'en',
+          detected_language_name: 'English',
+          transcript_preview: 'Speaker 1: Hello there, how are you?',
+          selected_model: 'gemini-3.5-transcribe',
+          audio_duration: 12,
+        },
+      ],
+      language_stats: [{ language_code: 'en', language_name: 'English', count: 4, percent: 100 }],
+      model_usage: [{ model: 'gemini-3.5-transcribe', count: 4, total_audio_seconds: 125 }],
+      daily_activity: [],
+    }),
+    fetchMultilingualConversations: vi.fn().mockResolvedValue({ items: [] }),
+    fetchTranscriptions: vi.fn().mockResolvedValue({ total: 1, items: [] }),
   };
 });
 
@@ -333,6 +360,31 @@ describe('VoiceText AI Frontend', () => {
     expect(screen.queryByText(/Speaker spk_2/i)).not.toBeInTheDocument();
     expect(screen.getByText('Hello, how are you?')).toBeInTheDocument();
     expect(screen.getByText('I am fine, thank you!')).toBeInTheDocument();
+    cleanup();
+  });
+
+  it('renders 3D SaaS Landing headline/CTAs, Dashboard stats/waveform, History, and Settings cleanly', async () => {
+    renderWithProviders(<HomePage />);
+    expect(await screen.findByText(/Your Voice\. Every Language\./i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Get Started/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Explore Features/i })).toBeInTheDocument();
+    cleanup();
+
+    renderWithProviders(<DashboardPage />, '/dashboard');
+    expect(await screen.findByText('Total Transcriptions')).toBeInTheDocument();
+    expect(screen.getByText('420 total words')).toBeInTheDocument();
+    expect(screen.getByText('VoiceText AI Telemetry Waveform')).toBeInTheDocument();
+    expect(screen.getByText('Recent Conversations')).toBeInTheDocument();
+    cleanup();
+
+    renderWithProviders(<HistoryPage />, '/history');
+    expect(await screen.findByRole('heading', { name: /Saved Transcripts/i })).toBeInTheDocument();
+    expect(screen.getByLabelText('Filter by language')).toBeInTheDocument();
+    cleanup();
+
+    renderWithProviders(<SettingsPage />, '/settings');
+    expect(await screen.findByText(/Profile & Transcription Preferences/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Theme Preference')).toBeInTheDocument();
     cleanup();
   });
 });

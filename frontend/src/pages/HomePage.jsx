@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -22,7 +22,11 @@ import {
 } from 'lucide-react';
 import Navbar from '../components/Navbar.jsx';
 import Footer from '../components/Footer.jsx';
+import Tilt3DCard from '../components/3d/Tilt3DCard.jsx';
 import { fetchHealth, fetchSupportedLanguages } from '../services/api.js';
+
+const Scene3DBackground = lazy(() => import('../components/3d/Scene3DBackground.jsx'));
+const HeroSoundWave3D = lazy(() => import('../components/3d/HeroSoundWave3D.jsx'));
 
 const DEMO_SCENARIOS = [
   {
@@ -251,6 +255,10 @@ export default function HomePage() {
 
   return (
     <div className="app-shell">
+      <Suspense fallback={null}>
+        <Scene3DBackground />
+      </Suspense>
+
       {/* 1. Navigation Bar */}
       <Navbar />
 
@@ -261,22 +269,24 @@ export default function HomePage() {
             <div className="hero-content">
               <div className="hero-badge">
                 <Sparkles size={14} />
-                <span>Online Multilingual Speech-to-Text SaaS</span>
+                <span>Next-Gen 3D Multilingual Speech Intelligence</span>
               </div>
 
               <h1 className="hero-title">
-                Turn Your Voice Into <span className="hero-title-accent">Text with AI</span>
+                Your Voice. Every Language.{' '}
+                <span className="hero-title-accent">One Intelligence.</span>
               </h1>
 
               <p className="hero-subtitle">
-                Accurate, intelligent and multilingual speech-to-text technology, designed to make
-                your voice more productive.
+                Turn your voice into text with AI — accurate, intelligent, and multilingual
+                speech-to-text technology with speaker separation, Romanized scripts, and instant
+                exports.
               </p>
 
               <div className="hero-actions">
                 <Link to="/dashboard" className="btn btn-primary btn-lg">
                   <Mic size={18} />
-                  Start Transcribing
+                  Get Started
                   <ArrowRight size={16} />
                 </Link>
                 <a href="#features" className="btn btn-secondary btn-lg">
@@ -304,34 +314,31 @@ export default function HomePage() {
               </div>
             </div>
 
-            <div className="hero-visual card" aria-label="VoiceText AI interface preview">
-              <div className="hero-visual-header">
-                <div className="hero-visual-dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
+            <Suspense
+              fallback={
+                <div className="hero-visual card" aria-label="VoiceText AI interface preview">
+                  <div className="hero-visual-header">
+                    <div className="hero-visual-dots" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                    <span className="hero-visual-label">VoiceText AI 3D Engine</span>
+                    <span className="status-pill status-pill-online">Online Engine</span>
+                  </div>
+                  <div className="waveform-bars" aria-hidden="true">
+                    {Array.from({ length: 16 }).map((_, idx) => (
+                      <span key={idx} className="waveform-bar" />
+                    ))}
+                  </div>
                 </div>
-                <span className="hero-visual-label">VoiceText AI Studio</span>
-                <span className="status-pill status-pill-online">Online Engine</span>
-              </div>
-
-              <div className="waveform-bars" aria-hidden="true">
-                {Array.from({ length: 16 }).map((_, idx) => (
-                  <span key={idx} className="waveform-bar" />
-                ))}
-              </div>
-
-              <div className="hero-visual-transcript">
-                <div className="hero-visual-meta">
-                  <span>Detected: English (en)</span>
-                  <span>Model: gemini-3.5-transcribe</span>
-                </div>
-                <p>
-                  &ldquo;Record meetings, upload interviews, detect languages automatically, and
-                  export clean transcripts in seconds.&rdquo;
-                </p>
-              </div>
-            </div>
+              }
+            >
+              <HeroSoundWave3D
+                modelLabel={apiStatus?.default_model || 'gemini-3.5-transcribe'}
+                apiConnected={Boolean(apiStatus)}
+              />
+            </Suspense>
           </div>
         </section>
 
@@ -353,22 +360,22 @@ export default function HomePage() {
               </div>
 
               <div className="intro-cards">
-                <article className="card intro-mini-card">
+                <Tilt3DCard as="article" className="intro-mini-card" intensity={5}>
                   <AudioLines size={22} className="accent-icon" />
                   <h3>Zero Local Overhead</h3>
                   <p>
                     100% cloud-processed transcription keeps your browser light and responsive on
                     laptops, tablets, and mobile devices.
                   </p>
-                </article>
-                <article className="card intro-mini-card">
+                </Tilt3DCard>
+                <Tilt3DCard as="article" className="intro-mini-card" intensity={5}>
                   <Search size={22} className="accent-icon" />
                   <h3>Actionable Transcripts</h3>
                   <p>
                     Go beyond raw text with language detection, optional translation, summaries,
                     keyword extraction, and document exports.
                   </p>
-                </article>
+                </Tilt3DCard>
               </div>
             </div>
           </div>
@@ -447,13 +454,18 @@ export default function HomePage() {
               {FEATURE_ITEMS.map((feature) => {
                 const Icon = feature.icon;
                 return (
-                  <article key={feature.title} className="card feature-card">
+                  <Tilt3DCard
+                    as="article"
+                    key={feature.title}
+                    className="feature-card"
+                    intensity={6}
+                  >
                     <div className="feature-icon-box" aria-hidden="true">
                       <Icon size={22} />
                     </div>
                     <h3 className="feature-card-title">{feature.title}</h3>
                     <p className="feature-card-text">{feature.description}</p>
-                  </article>
+                  </Tilt3DCard>
                 );
               })}
             </div>
@@ -474,14 +486,14 @@ export default function HomePage() {
 
             <div className="languages-grid">
               {languages.slice(0, 12).map((lang) => (
-                <div key={lang.code} className="card language-card">
+                <Tilt3DCard key={lang.code} className="language-card" intensity={5}>
                   <div className="language-card-top">
                     <span className="language-name">{lang.name}</span>
                     <span className="language-code">{lang.code.toUpperCase()}</span>
                   </div>
                   <p className="language-native">{lang.native_name}</p>
                   <span className="language-region">{lang.region}</span>
-                </div>
+                </Tilt3DCard>
               ))}
             </div>
 
@@ -499,11 +511,11 @@ export default function HomePage() {
 
             <div className="steps-grid">
               {WORKFLOW_STEPS.map((item) => (
-                <article key={item.step} className="card step-card">
+                <Tilt3DCard as="article" key={item.step} className="step-card" intensity={5}>
                   <span className="step-number">{item.step}</span>
                   <h3 className="step-title">{item.title}</h3>
                   <p className="step-description">{item.description}</p>
-                </article>
+                </Tilt3DCard>
               ))}
             </div>
           </div>
@@ -525,7 +537,7 @@ export default function HomePage() {
               {WHY_PILLARS.map((pillar) => {
                 const Icon = pillar.icon;
                 return (
-                  <article key={pillar.title} className="card why-card">
+                  <Tilt3DCard as="article" key={pillar.title} className="why-card" intensity={5}>
                     <div className="why-icon-wrap" aria-hidden="true">
                       <Icon size={22} />
                     </div>
@@ -533,7 +545,7 @@ export default function HomePage() {
                       <h3 className="why-card-title">{pillar.title}</h3>
                       <p className="why-card-text">{pillar.description}</p>
                     </div>
-                  </article>
+                  </Tilt3DCard>
                 );
               })}
             </div>

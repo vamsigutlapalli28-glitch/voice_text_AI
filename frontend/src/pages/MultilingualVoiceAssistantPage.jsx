@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileAudio, MessageSquareText, Users } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
+import Tilt3DCard from '../components/3d/Tilt3DCard.jsx';
 import AudioUploadPanel from '../components/multilingual/AudioUploadPanel.jsx';
 import ConversationExport from '../components/multilingual/ConversationExport.jsx';
 import ConversationHistory from '../components/multilingual/ConversationHistory.jsx';
@@ -403,9 +404,9 @@ export default function MultilingualVoiceAssistantPage() {
       subtitle="Upload or record mixed-language conversations with automatic multi-speaker diarization, per-segment translations, editing, playback sync, and exports."
     >
       <div className="mva-stack">
-        {/* Top Summary KPI Cards */}
+        {/* Top 3D Summary KPI Cards */}
         <section className="kpi-grid" aria-label="Multilingual assistant statistics">
-          <article className="card kpi-card">
+          <Tilt3DCard as="article" className="kpi-card" intensity={6}>
             <div className="kpi-icon kpi-icon-violet" aria-hidden="true">
               <FileAudio size={20} />
             </div>
@@ -414,9 +415,9 @@ export default function MultilingualVoiceAssistantPage() {
               <p className="kpi-value">{stats.total_recordings}</p>
               <span className="kpi-hint">Multi-speaker jobs saved</span>
             </div>
-          </article>
+          </Tilt3DCard>
 
-          <article className="card kpi-card">
+          <Tilt3DCard as="article" className="kpi-card" intensity={6}>
             <div className="kpi-icon kpi-icon-blue" aria-hidden="true">
               <MessageSquareText size={20} />
             </div>
@@ -425,9 +426,9 @@ export default function MultilingualVoiceAssistantPage() {
               <p className="kpi-value">{stats.processed_conversations}</p>
               <span className="kpi-hint">Ready for editing &amp; export</span>
             </div>
-          </article>
+          </Tilt3DCard>
 
-          <article className="card kpi-card">
+          <Tilt3DCard as="article" className="kpi-card" intensity={6}>
             <div className="kpi-icon kpi-icon-emerald" aria-hidden="true">
               <Users size={20} />
             </div>
@@ -436,7 +437,7 @@ export default function MultilingualVoiceAssistantPage() {
               <p className="kpi-value">{stats.total_speakers_detected}</p>
               <span className="kpi-hint">Across completed sessions</span>
             </div>
-          </article>
+          </Tilt3DCard>
         </section>
 
         {/* Main Workspace Split Grid */}

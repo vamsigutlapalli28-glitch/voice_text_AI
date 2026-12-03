@@ -8,12 +8,19 @@ import {
   FileText,
   Globe,
   Loader2,
+  MessageSquareText,
   Mic,
   UploadCloud,
   Users,
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
-import { extractApiErrorMessage, fetchDashboardStats } from '../services/api.js';
+import AudioOrbVisualizer3D from '../components/3d/AudioOrbVisualizer3D.jsx';
+import Tilt3DCard from '../components/3d/Tilt3DCard.jsx';
+import {
+  extractApiErrorMessage,
+  fetchDashboardStats,
+  fetchMultilingualConversations,
+} from '../services/api.js';
 
 function formatDuration(seconds) {
   const total = Math.round(Number(seconds) || 0);
@@ -27,16 +34,21 @@ function formatDuration(seconds) {
 
 export default function DashboardPage() {
   const [stats, setStats] = useState(null);
+  const [recentConversations, setRecentConversations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetchDashboardStats()
-      .then((data) => {
+    Promise.all([
+      fetchDashboardStats(),
+      fetchMultilingualConversations().catch(() => ({ items: [] })),
+    ])
+      .then(([data, convData]) => {
         if (active) {
           setStats(data);
+          setRecentConversations(convData?.items?.slice(0, 4) || []);
           setError('');
         }
       })
@@ -92,9 +104,9 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Top KPI Cards */}
+      {/* Top 3D Floating KPI Cards */}
       <section className="kpi-grid" aria-label="Dashboard statistics">
-        <article className="card kpi-card">
+        <Tilt3DCard as="article" className="kpi-card" intensity={6}>
           <div className="kpi-icon kpi-icon-violet" aria-hidden="true">
             <FileText size={20} />
           </div>
@@ -103,9 +115,9 @@ export default function DashboardPage() {
             <p className="kpi-value">{loading ? '—' : totalTranscriptions}</p>
             <span className="kpi-hint">{stats?.total_words ?? 0} total words</span>
           </div>
-        </article>
+        </Tilt3DCard>
 
-        <article className="card kpi-card">
+        <Tilt3DCard as="article" className="kpi-card" intensity={6}>
           <div className="kpi-icon kpi-icon-blue" aria-hidden="true">
             <Clock size={20} />
           </div>
@@ -116,9 +128,9 @@ export default function DashboardPage() {
               Avg: {formatDuration(averageAudioSeconds)} &bull; Max: {formatDuration(longestAudioSeconds)}
             </span>
           </div>
-        </article>
+        </Tilt3DCard>
 
-        <article className="card kpi-card">
+        <Tilt3DCard as="article" className="kpi-card" intensity={6}>
           <div className="kpi-icon kpi-icon-emerald" aria-hidden="true">
             <Globe size={20} />
           </div>
@@ -127,8 +139,15 @@ export default function DashboardPage() {
             <p className="kpi-value">{loading ? '—' : languageCount}</p>
             <span className="kpi-hint">Multilingual online AI</span>
           </div>
-        </article>
+        </Tilt3DCard>
       </section>
+
+      {/* Live Acoustic Telemetry Visualization */}
+      <AudioOrbVisualizer3D
+        active={!loading}
+        label="VoiceText AI Telemetry Waveform"
+        status={loading ? 'Syncing Stats...' : `${totalTranscriptions} Processed`}
+      />
 
       {/* Main Dashboard Two-Column Panels */}
       <div className="dashboard-panels">
@@ -225,14 +244,53 @@ export default function DashboardPage() {
         </section>
       </div>
 
-      {/* Audio Duration Analytics & Model Usage Statistics */}
-      {(modelUsage.length > 0 || dailyActivity.length > 0) && (
-        <div className="dashboard-panels">
-          <section className="card panel-card" aria-label="Model usage statistics">
+      {/* Recent Multi-Speaker Conversations + Model/Daily Analytics */}
+      <div className="dashboard-panels">
+        <section className="card panel-card" aria-label="Recent conversations">
+          <div className="panel-header">
+            <div className="panel-title-group">
+              <MessageSquareText size={18} className="accent-icon" />
+              <h2>Recent Conversations</h2>
+            </div>
+            <Link to="/assistant" className="btn btn-secondary btn-sm">
+              Open Assistant
+            </Link>
+          </div>
+
+          {recentConversations.length === 0 ? (
+            <div className="empty-state empty-state-compact">
+              <p>
+                Multi-speaker diarized sessions will appear here. Use Voice Assistant to separate
+                speakers with 3D avatars and per-turn translations.
+              </p>
+            </div>
+          ) : (
+            <div className="activity-list">
+              {recentConversations.map((conv) => (
+                <article key={conv.id} className="activity-item">
+                  <div className="activity-item-top">
+                    <span className="activity-filename">{conv.title}</span>
+                    <span className="activity-badge">
+                      {conv.speaker_count} speakers &bull; {conv.segment_count} turns
+                    </span>
+                  </div>
+                  <div className="activity-meta">
+                    <span>File: {conv.source_filename}</span>
+                    <span>Target: {conv.target_language.toUpperCase()}</span>
+                    <span>Status: {conv.status}</span>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {(modelUsage.length > 0 || dailyActivity.length > 0) && (
+          <section className="card panel-card" aria-label="Model usage and audio analytics">
             <div className="panel-header">
               <div className="panel-title-group">
                 <Activity size={18} className="accent-icon" />
-                <h2>Model Usage Statistics</h2>
+                <h2>Model &amp; Daily Audio Analytics</h2>
               </div>
             </div>
             <div className="analytics-list">
@@ -246,17 +304,6 @@ export default function DashboardPage() {
                   </span>
                 </div>
               ))}
-            </div>
-          </section>
-
-          <section className="card panel-card" aria-label="Daily audio duration analytics">
-            <div className="panel-header">
-              <div className="panel-title-group">
-                <Clock size={18} className="accent-icon" />
-                <h2>Daily Audio Duration Analytics</h2>
-              </div>
-            </div>
-            <div className="analytics-list">
               {dailyActivity.map((day) => (
                 <div key={day.date} className="analytics-row">
                   <span>{day.date}</span>
@@ -267,8 +314,8 @@ export default function DashboardPage() {
               ))}
             </div>
           </section>
-        </div>
-      )}
+        )}
+      </div>
     </DashboardLayout>
   );
 }

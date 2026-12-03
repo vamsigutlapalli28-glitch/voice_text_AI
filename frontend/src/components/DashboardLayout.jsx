@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   AudioLines,
@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { fetchHealth } from '../services/api.js';
+
+const Scene3DBackground = lazy(() => import('./3d/Scene3DBackground.jsx'));
 
 const SIDEBAR_LINKS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -59,6 +61,9 @@ export default function DashboardLayout({ title, subtitle, actions, children }) 
 
   return (
     <div className="workspace-shell">
+      <Suspense fallback={null}>
+        <Scene3DBackground />
+      </Suspense>
       <aside className="workspace-sidebar" aria-label="Workspace navigation">
         <div className="workspace-sidebar-top">
           <Link to="/" className="navbar-brand">

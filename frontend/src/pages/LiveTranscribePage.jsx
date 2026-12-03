@@ -11,6 +11,7 @@ import {
   Square,
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
+import AudioOrbVisualizer3D from '../components/3d/AudioOrbVisualizer3D.jsx';
 import TranscriptionResultCard from '../components/TranscriptionResultCard.jsx';
 import {
   GEMINI_MODEL_OPTIONS,
@@ -228,6 +229,12 @@ export default function LiveTranscribePage() {
           </div>
 
           {/* Timer + Canvas Waveform */}
+          <AudioOrbVisualizer3D
+            compact
+            active={status === 'recording' || isProcessing}
+            label="3D Live Microphone Array"
+            status={statusLabel}
+          />
           <div className="recorder-stage">
             <div className="recorder-timer" aria-live="off">
               {formatTimer(elapsedSeconds)}

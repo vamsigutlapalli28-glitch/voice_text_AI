@@ -13,6 +13,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import ScriptOutputPanel from './ScriptOutputPanel.jsx';
+import SpeakerAvatar3D, { resolveSpeakerColor } from './3d/SpeakerAvatar3D.jsx';
 import { INDIAN_CODES_SET, INDIAN_SCRIPT_LANGUAGES } from '../constants/languages.js';
 import {
   analyzeTranscript,
@@ -459,11 +460,24 @@ export default function TranscriptionResultCard({
               <div className="segments-list">
                 {result.segments.map((seg, idx) => {
                   const speakerLabel = formatSpeakerTag(seg.speaker);
+                  const speakerColor = resolveSpeakerColor(speakerLabel, idx);
                   return (
-                    <div key={seg.id ?? idx} className="segment-row">
+                    <div
+                      key={seg.id ?? idx}
+                      className="segment-row"
+                      style={{ borderLeft: `3px solid ${speakerColor}` }}
+                    >
                       <div className="segment-row-header">
                         {speakerLabel && (
-                          <strong className="segment-speaker">{speakerLabel}</strong>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                            <SpeakerAvatar3D
+                              label={speakerLabel}
+                              color={speakerColor}
+                              index={idx}
+                              size="sm"
+                            />
+                            <strong className="segment-speaker">{speakerLabel}</strong>
+                          </span>
                         )}
                         <span className="segment-time">
                           {seg.start != null && seg.end != null

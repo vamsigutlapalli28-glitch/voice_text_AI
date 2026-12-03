@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Check, Edit3, Loader2, Users, X } from 'lucide-react';
+import SpeakerAvatar3D from '../3d/SpeakerAvatar3D.jsx';
+import Tilt3DCard from '../3d/Tilt3DCard.jsx';
 
 export default function SpeakerSummary({ speakers = [], onRenameSpeaker }) {
   const [editingId, setEditingId] = useState(null);
@@ -52,17 +54,20 @@ export default function SpeakerSummary({ speakers = [], onRenameSpeaker }) {
         {speakers.map((spk, idx) => {
           const isEditing = editingId === spk.id;
           return (
-            <article
+            <Tilt3DCard
+              as="article"
               key={spk.id}
               className="mva-speaker-card"
+              intensity={5}
               style={{ borderTop: `3px solid ${spk.color_hex || '#8b5cf6'}` }}
             >
               <div className="mva-speaker-header">
                 <div className="mva-speaker-identity">
-                  <span
-                    className="mva-speaker-dot"
-                    style={{ backgroundColor: spk.color_hex || '#8b5cf6' }}
-                    aria-hidden="true"
+                  <SpeakerAvatar3D
+                    label={spk.display_name}
+                    color={spk.color_hex || '#8b5cf6'}
+                    index={idx}
+                    size="lg"
                   />
                   <span>{spk.display_name}</span>
                 </div>
@@ -124,7 +129,7 @@ export default function SpeakerSummary({ speakers = [], onRenameSpeaker }) {
                     : 'Auto'}
                 </span>
               </div>
-            </article>
+            </Tilt3DCard>
           );
         })}
       </div>

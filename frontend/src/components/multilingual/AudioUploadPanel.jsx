@@ -13,6 +13,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { useAudioRecorder } from '../../hooks/useAudioRecorder.js';
+import AudioOrbVisualizer3D from '../3d/AudioOrbVisualizer3D.jsx';
 
 const ALLOWED_EXTENSIONS = ['mp3', 'wav', 'm4a', 'flac', 'ogg', 'webm'];
 const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
@@ -198,9 +199,16 @@ export default function AudioUploadPanel({
         </div>
       </div>
 
+      <AudioOrbVisualizer3D
+        compact
+        active={isUploading || recStatus === 'recording'}
+        label="3D Multi-Speaker Pipeline"
+        status={isUploading ? 'Processing...' : files.length ? `${files.length} Queued` : 'Ready'}
+      />
+
       {inputMode === 'upload' ? (
         <div
-          className={`dropzone ${isDragging ? 'dragging' : ''} ${files.length > 0 ? 'has-file' : ''}`}
+          className={`dropzone dropzone-3d ${isDragging ? 'dragging' : ''} ${files.length > 0 ? 'has-file' : ''}`}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);

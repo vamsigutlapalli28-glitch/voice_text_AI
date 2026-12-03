@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Loader2, LogOut, Save, Settings } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
+import Tilt3DCard from '../components/3d/Tilt3DCard.jsx';
 import {
   GEMINI_MODEL_OPTIONS,
   buildSpeechLanguageOptions,
@@ -75,7 +76,7 @@ export default function SettingsPage() {
       subtitle="Manage your profile, preferred language, theme, and transcription defaults."
     >
       <div className="settings-grid">
-        <form className="card panel-card settings-form" onSubmit={handleSave}>
+        <Tilt3DCard as="form" className="panel-card settings-form" intensity={3} onSubmit={handleSave}>
           <div className="panel-header">
             <div className="panel-title-group">
               <Settings size={18} className="accent-icon" />
@@ -182,9 +183,9 @@ export default function SettingsPage() {
               </>
             )}
           </button>
-        </form>
+        </Tilt3DCard>
 
-        <section className="card panel-card account-panel" aria-label="Account session">
+        <Tilt3DCard as="section" className="panel-card account-panel" intensity={4} aria-label="Account session">
           <h2>Account Session</h2>
           <p className="account-note">
             Member since:{' '}
@@ -197,7 +198,7 @@ export default function SettingsPage() {
             <LogOut size={16} />
             Sign Out
           </button>
-        </section>
+        </Tilt3DCard>
       </div>
     </DashboardLayout>
   );

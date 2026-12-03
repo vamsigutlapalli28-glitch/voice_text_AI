@@ -8,6 +8,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
+import AudioOrbVisualizer3D from '../components/3d/AudioOrbVisualizer3D.jsx';
 import TranscriptionResultCard from '../components/TranscriptionResultCard.jsx';
 import {
   GEMINI_MODEL_OPTIONS,
@@ -206,8 +207,15 @@ export default function TranscribePage() {
       <div className="transcription-grid">
         {/* Left Column: Upload & Options */}
         <form className="card transcription-panel" onSubmit={handleTranscribe}>
+          <AudioOrbVisualizer3D
+            compact
+            active={isProcessing}
+            label="3D Acoustic Ingestion"
+            status={isProcessing ? 'Transcribing...' : selectedFile ? 'Audio Staged' : 'Ready'}
+          />
+
           <div
-            className={`dropzone ${isDragging ? 'dragging' : ''} ${selectedFile ? 'has-file' : ''}`}
+            className={`dropzone dropzone-3d ${isDragging ? 'dragging' : ''} ${selectedFile ? 'has-file' : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragging(true);

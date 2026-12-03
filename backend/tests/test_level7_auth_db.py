@@ -167,8 +167,11 @@ def test_user_transcript_persistence_isolation_search_and_delete(tmp_path: Path)
     engine, SessionLocal = _create_isolated_db(tmp_path)
 
     def fake_generate_content(**kwargs):
-        prompt = kwargs["contents"][0]
-        if "(te)" in prompt:
+        cfg = kwargs.get("config")
+        at_cfg = getattr(cfg, "audio_transcription_config", None) if cfg else None
+        lang_codes = getattr(at_cfg, "language_codes", None) or []
+        prompt = str(kwargs.get("contents", [""])[0])
+        if "te" in lang_codes or "(te)" in prompt:
             payload = {"transcript_text": "నమస్కారం వాయిస్ టెక్స్ట్", "detected_language_code": "te", "segments": []}
         else:
             payload = {"transcript_text": "Quarterly architecture review meeting", "detected_language_code": "en", "segments": []}

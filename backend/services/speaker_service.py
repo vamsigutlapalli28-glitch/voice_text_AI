@@ -359,9 +359,10 @@ def _fill_missing_segment_languages(
                 seg.detected_language_name = lang_name
     except (HTTPException, ValueError) as exc:
         logger.warning(
-            "Unable to classify missing segment languages; preserving original text | cid=%s | err=%s",
+            "Unable to classify missing segment languages; preserving original text | cid=%s | err=%s | status=%s",
             get_correlation_id(),
             type(exc).__name__,
+            getattr(exc, "status_code", "n/a"),
         )
 
 
@@ -370,6 +371,7 @@ def parse_diarized_segments(
     *,
     settings: Settings,
     explicit_language: Optional[str] = None,
+    skip_language_ai: bool = False,
     client_factory: GeminiClientFactory = create_gemini_client,
 ) -> DiarizedConversationParseResult:
     """
@@ -383,6 +385,12 @@ def parse_diarized_segments(
         has_explicit_speakers = any(
             normalize_raw_speaker_key(seg.get("speaker")) is not None for seg in raw_segments
         )
+        if not has_explicit_speakers and len(raw_segments) == 1:
+            single_text = str(raw_segments[0].get("text") or "")
+            inline_rows, inline_has_speakers = parse_plain_text_speaker_turns(single_text)
+            if inline_has_speakers:
+                raw_segments = inline_rows
+                has_explicit_speakers = True
     else:
         raw_segments, has_explicit_speakers = parse_plain_text_speaker_turns(extracted.text)
 
@@ -429,12 +437,20 @@ def parse_diarized_segments(
             )
         )
 
-    _fill_missing_segment_languages(
-        segments=parsed_segments,
-        explicit_language=explicit_language,
-        settings=settings,
-        client_factory=client_factory,
-    )
+    if not skip_language_ai:
+        _fill_missing_segment_languages(
+            segments=parsed_segments,
+            explicit_language=explicit_language,
+            settings=settings,
+            client_factory=client_factory,
+        )
+    elif explicit_language:
+        exp_code, exp_name = resolve_language_metadata(explicit_language)
+        if exp_code:
+            for seg in parsed_segments:
+                if not seg.detected_language:
+                    seg.detected_language = exp_code
+                    seg.detected_language_name = exp_name
 
     attributed_speakers = [s for s in speakers_ordered if s.speaker_key != UNATTRIBUTED_KEY]
     attribution_missing = (not has_explicit_speakers) or (len(attributed_speakers) == 0)

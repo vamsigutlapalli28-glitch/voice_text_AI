@@ -168,7 +168,7 @@ def transliterate_to_roman(
         "STRICT RULES:\n"
         "1. NEVER translate the meaning into English. Keep the exact original spoken words in Latin letters.\n"
         f"2. Follow {spec['name']} rules: {spec['rules']}\n"
-        "3. Preserve all punctuation, numbers, line breaks, and any already-English/Latin words verbatim.\n"
+        "3. Preserve all speaker labels (e.g. 'Speaker 1:', 'Speaker 2:'), punctuation, numbers, line breaks, and any already-English/Latin words verbatim.\n"
         "4. Respond strictly as a JSON object with a single key \"romanized_text\"."
     )
 

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
+import Tilt3DCard from '../components/3d/Tilt3DCard.jsx';
 import {
   deleteTranscription,
   exportSavedTranscription,
@@ -209,7 +210,7 @@ export default function HistoryPage() {
         ) : (
           <div className="history-list">
             {items.map((item) => (
-              <article key={item.id} className="history-item">
+              <Tilt3DCard as="article" key={item.id} className="history-item" intensity={3}>
                 <div className="history-item-main">
                   <div className="activity-item-top">
                     <span className="activity-filename">{item.filename}</span>
@@ -277,7 +278,7 @@ export default function HistoryPage() {
                     <Trash2 size={15} />
                   </button>
                 </div>
-              </article>
+              </Tilt3DCard>
             ))}
           </div>
         )}

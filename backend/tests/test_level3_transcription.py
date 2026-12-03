@@ -197,8 +197,10 @@ def test_transcribe_english_auto_detect_and_path_sanitization(tmp_path: Path) ->
 def test_transcribe_telugu_and_hindi_multilingual(tmp_path: Path) -> None:
     """Verify Telugu (te) and Hindi (hi) transcription and script preservation."""
     def handler(kwargs):
-        prompt = kwargs["contents"][0]
-        if "(te)" in prompt:
+        cfg = kwargs.get("config")
+        at_cfg = getattr(cfg, "audio_transcription_config", None) if cfg else None
+        lang_codes = getattr(at_cfg, "language_codes", None) or []
+        if "te" in lang_codes:
             data = {
                 "transcript_text": "నమస్కారం, ఇది వాయిస్ టెక్స్ట్ ఏఐ పరీక్ష.",
                 "detected_language_code": "te",
@@ -418,6 +420,11 @@ def test_google_genai_sdk_wire_request_structure(tmp_path: Path) -> None:
     assert audio_req["method"] == "POST"
     assert audio_req["path"] == "/v1beta/models/gemini-3.5-transcribe:generateContent"
     assert "systemInstruction" not in audio_req["body"]
+    audio_gen_cfg = audio_req["body"].get("generationConfig", {})
+    at_cfg = audio_gen_cfg.get("audioTranscriptionConfig", {})
+    assert at_cfg.get("mode") == "VERBATIM"
+    assert at_cfg.get("diarization") is True
+    assert at_cfg.get("word_timestamp") is True
     audio_parts = audio_req["body"]["contents"][0]["parts"]
     assert any(
         "inlineData" in part
@@ -583,7 +590,7 @@ def test_error_classification_retries_special_parts_and_files_cleanup(tmp_path: 
     )
     assert large_res.transcript_text == "నేను బాగున్నాను"
     assert large_res.detected_language == "te"
-    assert large_res.segments[0].speaker == "spk_1"
+    assert large_res.segments[0].speaker == "Speaker 1"
     assert large_res.segments[0].start == 0.5
     assert large_res.segments[0].end == 2.0
     assert len(files_tracker.uploaded) == 1
@@ -662,3 +669,225 @@ def test_real_settings_v1beta_client_and_operations(tmp_path: Path, monkeypatch)
     finally:
         sdk_httpx.close()
         get_settings.cache_clear()
+
+
+def test_prerecorded_diarization_two_three_speakers_missing_labels_429_and_live_separation(tmp_path: Path) -> None:
+    """
+    Verify:
+    - Prerecorded /api/transcribe separates 2 speakers & 3 speakers with VERBATIM diarization
+    - Missing speaker labels are never fabricated
+    - Optional Flash 429 skips metadata without failing transcription
+    - Live /api/transcribe/live stays separate from forced prerecorded diarization
+    - Malformed empty candidates return HTTP 422 cleanly
+    - Persistent 429 retries and returns user-friendly 429 error
+    """
+    mode = {"case": "two_speakers"}
+    calls = []
+
+    def handler(kwargs):
+        model = kwargs.get("model", "")
+        cfg = kwargs.get("config")
+        calls.append({"model": model, "cfg": cfg})
+        case = mode["case"]
+
+        if model == "gemini-3.8-flash":
+            if case == "two_speakers_flash_429":
+                raise genai_errors.ClientError(429, {"error": {"message": "Rate limit hit", "status": "RESOURCE_EXHAUSTED"}})
+            return SimpleNamespace(text=json.dumps({"detected_language_code": "en", "segments": []}))
+
+        if case in {"two_speakers", "two_speakers_flash_429"}:
+            return SimpleNamespace(
+                text=None,
+                candidates=[
+                    SimpleNamespace(
+                        content=SimpleNamespace(
+                            parts=[
+                                SimpleNamespace(
+                                    text=None,
+                                    audio_transcription=SimpleNamespace(
+                                        text="Hello there, how are you?",
+                                        language_code=None if case == "two_speakers_flash_429" else "en-US",
+                                        speaker_label="spk_1",
+                                        start_offset="0.0s",
+                                        end_offset="1.8s",
+                                        words=[],
+                                    ),
+                                ),
+                                SimpleNamespace(
+                                    text=None,
+                                    audio_transcription=SimpleNamespace(
+                                        text="Hi, I am doing well, thanks.",
+                                        language_code=None if case == "two_speakers_flash_429" else "en-US",
+                                        speaker_label="spk_2",
+                                        start_offset="2.0s",
+                                        end_offset="4.1s",
+                                        words=[],
+                                    ),
+                                ),
+                            ]
+                        )
+                    )
+                ],
+            )
+        if case == "three_speakers":
+            return SimpleNamespace(
+                text=None,
+                candidates=[
+                    SimpleNamespace(
+                        content=SimpleNamespace(
+                            parts=[
+                                SimpleNamespace(
+                                    text=None,
+                                    audio_transcription=SimpleNamespace(
+                                        text="First speaker.", language_code="en-US", speaker_label="spk_1", start_offset="0.0s", end_offset="1.0s", words=[]
+                                    ),
+                                ),
+                                SimpleNamespace(
+                                    text=None,
+                                    audio_transcription=SimpleNamespace(
+                                        text="Second speaker.", language_code="hi-IN", speaker_label="spk_2", start_offset="1.1s", end_offset="2.2s", words=[]
+                                    ),
+                                ),
+                                SimpleNamespace(
+                                    text=None,
+                                    audio_transcription=SimpleNamespace(
+                                        text="Third speaker.", language_code="te-IN", speaker_label="spk_3", start_offset="2.3s", end_offset="3.5s", words=[]
+                                    ),
+                                ),
+                            ]
+                        )
+                    )
+                ],
+            )
+        if case == "missing_labels":
+            return SimpleNamespace(
+                text=None,
+                candidates=[
+                    SimpleNamespace(
+                        content=SimpleNamespace(
+                            parts=[
+                                SimpleNamespace(
+                                    text=None,
+                                    audio_transcription=SimpleNamespace(
+                                        text="Single combined monologue without speaker attribution.",
+                                        language_code="en-US",
+                                        speaker_label=None,
+                                        start_offset="0.0s",
+                                        end_offset="3.2s",
+                                        words=[],
+                                    ),
+                                )
+                            ]
+                        )
+                    )
+                ],
+            )
+        if case == "malformed_empty":
+            return SimpleNamespace(text=None, candidates=[])
+        if case == "persistent_429":
+            raise genai_errors.ClientError(429, {"error": {"message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}})
+        return SimpleNamespace(text="Live microphone clip recorded cleanly.")
+
+    fake_client = _FakeGeminiClient(handler)
+    settings, _ = _setup_test_overrides(tmp_path, fake_client=fake_client)
+    settings.gemini_max_retries = 2
+    settings.gemini_retry_backoff_seconds = 0.0
+
+    try:
+        with TestClient(app) as client:
+            # 1. Two-speaker audio via /api/transcribe
+            r2 = client.post(
+                "/api/transcribe",
+                files={"file": ("dialogue.wav", _make_wav_bytes(), "audio/wav")},
+            )
+            assert r2.status_code == 200
+            d2 = r2.json()
+            assert d2["supports_diarization"] is True
+            assert d2["supports_timestamps"] is True
+            assert len(d2["segments"]) == 2
+            assert [s["speaker"] for s in d2["segments"]] == ["Speaker 1", "Speaker 2"]
+            assert d2["transcript_text"] == (
+                "Speaker 1: Hello there, how are you?\n\n"
+                "Speaker 2: Hi, I am doing well, thanks."
+            )
+            # Verify VERBATIM + diarization enabled on prerecorded call
+            at_cfg = getattr(calls[0]["cfg"], "audio_transcription_config", None)
+            assert at_cfg is not None
+            assert at_cfg.diarization is True
+            assert at_cfg.word_timestamp is True
+
+            # Export preserves speaker IDs
+            exp = client.post(
+                "/api/export",
+                json={
+                    "format": "txt",
+                    "filename": d2["filename"],
+                    "transcript_text": d2["transcript_text"],
+                    "segments": d2["segments"],
+                },
+            )
+            assert exp.status_code == 200
+            assert "Speaker 1:" in exp.text
+            assert "Speaker 2:" in exp.text
+
+            # 2. Optional Flash 429 skips metadata cleanly without losing diarization
+            mode["case"] = "two_speakers_flash_429"
+            r429_opt = client.post(
+                "/api/transcribe",
+                files={"file": ("dialogue_429.wav", _make_wav_bytes(), "audio/wav")},
+            )
+            assert r429_opt.status_code == 200
+            assert len(r429_opt.json()["segments"]) == 2
+            assert [s["speaker"] for s in r429_opt.json()["segments"]] == ["Speaker 1", "Speaker 2"]
+
+            # 3. Three speakers
+            mode["case"] = "three_speakers"
+            r3 = client.post(
+                "/api/transcribe",
+                files={"file": ("panel.wav", _make_wav_bytes(), "audio/wav")},
+            )
+            assert r3.status_code == 200
+            assert [s["speaker"] for s in r3.json()["segments"]] == ["Speaker 1", "Speaker 2", "Speaker 3"]
+
+            # 4. Missing speaker labels -> NEVER fabricated
+            mode["case"] = "missing_labels"
+            r_unattr = client.post(
+                "/api/transcribe",
+                files={"file": ("mono.wav", _make_wav_bytes(), "audio/wav")},
+            )
+            assert r_unattr.status_code == 200
+            du = r_unattr.json()
+            assert du["supports_diarization"] is False
+            assert du["segments"][0]["speaker"] is None
+            assert "Speaker 1:" not in du["transcript_text"]
+
+            # 5. Live transcription stays separate from prerecorded multi-speaker diarization
+            mode["case"] = "live"
+            calls.clear()
+            r_live = client.post(
+                "/api/transcribe/live",
+                files={"file": ("mic.webm", b"webm-audio", "audio/webm")},
+            )
+            assert r_live.status_code == 200
+            assert calls[0]["cfg"] is None  # Did not send prerecorded diarization config
+
+            # 6. Malformed empty candidates -> HTTP 422
+            mode["case"] = "malformed_empty"
+            r_empty = client.post(
+                "/api/transcribe",
+                files={"file": ("empty_resp.wav", _make_wav_bytes(), "audio/wav")},
+            )
+            assert r_empty.status_code == 422
+
+            # 7. Persistent HTTP 429 retries and returns friendly 429
+            mode["case"] = "persistent_429"
+            calls.clear()
+            r_fail429 = client.post(
+                "/api/transcribe",
+                files={"file": ("quota.wav", _make_wav_bytes(), "audio/wav")},
+            )
+            assert r_fail429.status_code == 429
+            assert len(calls) == 3  # 1 initial + 2 retries
+            assert "rate limit" in r_fail429.json()["detail"].lower()
+    finally:
+        _clear_overrides()

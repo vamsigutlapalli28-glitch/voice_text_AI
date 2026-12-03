@@ -270,6 +270,32 @@ def map_gemini_exception(
     )
 
 
+def _extract_retry_delay_seconds(exc: Exception) -> Optional[float]:
+    """Extract optional server-suggested retry delay from HTTP 429 APIError responses."""
+    raw = str(exc) or ""
+    # Look for e.g. 'retryDelay': '2s' or Retry-After header
+    response = getattr(exc, "response", None)
+    if response is not None:
+        headers = getattr(response, "headers", None)
+        if headers:
+            retry_after = headers.get("retry-after") or headers.get("Retry-After")
+            if retry_after:
+                try:
+                    return max(0.2, min(5.0, float(str(retry_after).strip())))
+                except ValueError:
+                    pass
+    if "retryDelay" in raw:
+        import re as _re
+
+        match = _re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", raw)
+        if match:
+            try:
+                return max(0.2, min(5.0, float(match.group(1))))
+            except ValueError:
+                pass
+    return None
+
+
 def _call_with_retry(
     fn: Callable[[], Any],
     *,
@@ -287,7 +313,8 @@ def _call_with_retry(
             return fn()
         except Exception as exc:
             if attempt < max_retries and _is_retryable_exception(exc):
-                delay = min(4.0, base_delay * (2 ** attempt))
+                hint_delay = _extract_retry_delay_seconds(exc) if base_delay > 0 else None
+                delay = hint_delay if hint_delay is not None else min(5.0, base_delay * (2 ** attempt))
                 logger.warning(
                     "Retrying Gemini call | cid=%s | op=%s | model=%s | attempt=%d/%d | delay=%.2fs | err=%s",
                     correlation_id,

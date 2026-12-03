@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, Edit3, Globe, Languages, Loader2, Play, Sparkles } from 'lucide-react';
+import SpeakerAvatar3D from '../3d/SpeakerAvatar3D.jsx';
 import TranscriptEditor from './TranscriptEditor.jsx';
 
 const SEGMENT_LANGUAGES = [
@@ -230,10 +231,12 @@ export default function SpeakerTranscript({
             >
               <div className="mva-segment-topbar">
                 <div className="mva-segment-badges">
-                  <span
-                    className="mva-speaker-dot"
-                    style={{ backgroundColor: seg.speaker_color || '#8b5cf6' }}
-                    aria-hidden="true"
+                  <SpeakerAvatar3D
+                    label={seg.speaker_display_name}
+                    color={seg.speaker_color || '#8b5cf6'}
+                    index={seg.sequence_number - 1}
+                    size="md"
+                    active={isActive}
                   />
                   <strong>#{seg.sequence_number} {seg.speaker_display_name}</strong>
 
