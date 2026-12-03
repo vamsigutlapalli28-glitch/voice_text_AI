@@ -45,8 +45,10 @@ class Settings(BaseSettings):
 
     # Upload & Temporary Storage
     max_upload_size_mb: int = Field(default=25, ge=1, le=200)
+    max_diarization_duration_seconds: float = Field(default=900.0, ge=60.0, le=3600.0)
     allowed_audio_extensions: str = "mp3,wav,m4a,flac,ogg,webm"
     temp_upload_dir: str = "../uploads"
+    private_audio_dir: str = "../private_audio"
     output_dir: str = "../outputs"
 
     model_config = SettingsConfigDict(
@@ -79,6 +81,12 @@ class Settings(BaseSettings):
     def resolved_upload_dir(self) -> Path:
         """Absolute path to the temporary upload staging directory."""
         path = Path(self.temp_upload_dir)
+        return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+
+    @property
+    def resolved_conversation_audio_dir(self) -> Path:
+        """Absolute path to private authenticated conversation audio storage."""
+        path = Path(self.private_audio_dir)
         return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
 
     @property

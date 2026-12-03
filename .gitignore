@@ -33,6 +33,7 @@ yarn-error.log*
 # Temporary uploads and generated outputs
 uploads/*
 !uploads/.gitkeep
+private_audio/*
 outputs/*
 !outputs/.gitkeep
 

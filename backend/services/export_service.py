@@ -11,7 +11,10 @@ from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
+from fastapi import HTTPException, status
+
 from schemas.advanced import ExportTranscriptRequest
+from schemas.multilingual import ConversationDetailResponse
 
 
 def _safe_export_stem(raw_filename: str) -> str:
@@ -201,3 +204,175 @@ def generate_export_document(payload: ExportTranscriptRequest) -> Tuple[bytes, s
             f"{stem}-transcript.docx",
         )
     return _build_txt_bytes(payload), "text/plain; charset=utf-8", f"{stem}-transcript.txt"
+
+
+def _format_subtitle_time(seconds: float, *, vtt: bool = False) -> str:
+    total_ms = max(0, int(round(seconds * 1000)))
+    hours = total_ms // 3600000
+    minutes = (total_ms % 3600000) // 60000
+    secs = (total_ms % 60000) // 1000
+    millis = total_ms % 1000
+    sep = "." if vtt else ","
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}{sep}{millis:03d}"
+
+
+def _pick_segment_translation(seg, preferred_target: str) -> str:
+    for tr in seg.translations or []:
+        if tr.target_language == preferred_target and tr.translated_text:
+            return tr.translated_text
+    if seg.translations:
+        return seg.translations[0].translated_text or ""
+    return ""
+
+
+def _build_conversation_txt(detail: ConversationDetailResponse) -> bytes:
+    lines = [
+        f"VoiceText AI Multilingual Conversation: {detail.title}",
+        f"Source Audio: {detail.source_filename}",
+        f"Speakers Detected: {detail.speaker_count}",
+        f"Target Translation Language: {detail.target_language}",
+        "=" * 60,
+        "",
+    ]
+    for seg in detail.segments:
+        time_part = (
+            f"[{seg.start_time:.2f}s - {seg.end_time:.2f}s] "
+            if seg.start_time is not None and seg.end_time is not None
+            else ""
+        )
+        lang_part = f" ({seg.detected_language_name or seg.detected_language})" if seg.detected_language else ""
+        lines.append(f"{time_part}{seg.speaker_display_name}{lang_part}:")
+        lines.append(f"  Original: {seg.original_text}")
+        tr_text = _pick_segment_translation(seg, detail.target_language)
+        if tr_text:
+            lines.append(f"  Translation ({detail.target_language}): {tr_text}")
+        lines.append("")
+    return "\n".join(lines).encode("utf-8")
+
+
+def _build_conversation_pdf(detail: ConversationDetailResponse) -> bytes:
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=LETTER, title=f"VoiceText AI - {detail.title}")
+    styles = getSampleStyleSheet()
+    story = [
+        Paragraph(f"VoiceText AI Conversation: {escape(detail.title)}", styles["Title"]),
+        Spacer(1, 8),
+        Paragraph(
+            f"<b>Source Audio:</b> {escape(detail.source_filename)}<br/>"
+            f"<b>Speakers Detected:</b> {detail.speaker_count}<br/>"
+            f"<b>Target Language:</b> {escape(detail.target_language)}",
+            styles["Normal"],
+        ),
+        Spacer(1, 14),
+        Paragraph("Chronological Speaker Transcript", styles["Heading2"]),
+        Spacer(1, 6),
+    ]
+    for seg in detail.segments:
+        time_part = (
+            f"[{seg.start_time:.2f}s - {seg.end_time:.2f}s] "
+            if seg.start_time is not None and seg.end_time is not None
+            else ""
+        )
+        lang_part = (
+            f" ({escape(seg.detected_language_name or seg.detected_language)})"
+            if seg.detected_language
+            else ""
+        )
+        story.append(
+            Paragraph(
+                f"<b>{escape(time_part)}{escape(seg.speaker_display_name)}</b>{lang_part}",
+                styles["Normal"],
+            )
+        )
+        story.append(Paragraph(escape(seg.original_text).replace("\n", "<br/>"), styles["Normal"]))
+        tr_text = _pick_segment_translation(seg, detail.target_language)
+        if tr_text:
+            story.append(
+                Paragraph(
+                    f"<i>Translation ({escape(detail.target_language)}): {escape(tr_text)}</i>",
+                    styles["Normal"],
+                )
+            )
+        story.append(Spacer(1, 8))
+
+    doc.build(story)
+    return buffer.getvalue()
+
+
+def _build_conversation_docx(detail: ConversationDetailResponse) -> bytes:
+    document = Document()
+    document.add_heading(f"VoiceText AI Conversation: {detail.title}", level=1)
+    document.add_paragraph(
+        f"Source Audio: {detail.source_filename}\n"
+        f"Speakers Detected: {detail.speaker_count}\n"
+        f"Target Translation Language: {detail.target_language}"
+    )
+    document.add_heading("Chronological Speaker Transcript", level=2)
+    for seg in detail.segments:
+        time_part = (
+            f"[{seg.start_time:.2f}s - {seg.end_time:.2f}s] "
+            if seg.start_time is not None and seg.end_time is not None
+            else ""
+        )
+        lang_part = f" ({seg.detected_language_name or seg.detected_language})" if seg.detected_language else ""
+        p = document.add_paragraph()
+        run = p.add_run(f"{time_part}{seg.speaker_display_name}{lang_part}\n")
+        run.bold = True
+        p.add_run(f"Original: {seg.original_text}")
+        tr_text = _pick_segment_translation(seg, detail.target_language)
+        if tr_text:
+            p.add_run(f"\nTranslation ({detail.target_language}): {tr_text}")
+
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def _build_conversation_subtitles(detail: ConversationDetailResponse, *, vtt: bool = False) -> bytes:
+    timed = [
+        seg
+        for seg in detail.segments
+        if seg.start_time is not None and seg.end_time is not None and seg.end_time > seg.start_time
+    ]
+    if not timed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Subtitle export (SRT/VTT) requires segment timestamps, which are unavailable for this recording.",
+        )
+
+    lines = ["WEBVTT", ""] if vtt else []
+    for idx, seg in enumerate(timed, start=1):
+        start_str = _format_subtitle_time(seg.start_time, vtt=vtt)
+        end_str = _format_subtitle_time(seg.end_time, vtt=vtt)
+        if not vtt:
+            lines.append(str(idx))
+        lines.append(f"{start_str} --> {end_str}")
+        lines.append(f"[{seg.speaker_display_name}] {seg.original_text}")
+        tr_text = _pick_segment_translation(seg, detail.target_language)
+        if tr_text and tr_text.strip() != seg.original_text.strip():
+            lines.append(tr_text.strip())
+        lines.append("")
+    return "\n".join(lines).encode("utf-8")
+
+
+def generate_conversation_export_document(
+    detail: ConversationDetailResponse,
+    fmt: str,
+) -> Tuple[bytes, str, str]:
+    """Export a multi-speaker multilingual conversation as TXT, PDF, DOCX, SRT, or VTT."""
+    stem = _safe_export_stem(detail.title or detail.source_filename)
+    cleaned_fmt = (fmt or "txt").strip().lower()
+
+    if cleaned_fmt == "pdf":
+        return _build_conversation_pdf(detail), "application/pdf", f"{stem}-conversation.pdf"
+    if cleaned_fmt == "docx":
+        return (
+            _build_conversation_docx(detail),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            f"{stem}-conversation.docx",
+        )
+    if cleaned_fmt == "srt":
+        return _build_conversation_subtitles(detail, vtt=False), "application/x-subrip; charset=utf-8", f"{stem}.srt"
+    if cleaned_fmt == "vtt":
+        return _build_conversation_subtitles(detail, vtt=True), "text/vtt; charset=utf-8", f"{stem}.vtt"
+    return _build_conversation_txt(detail), "text/plain; charset=utf-8", f"{stem}-conversation.txt"

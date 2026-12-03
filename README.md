@@ -86,6 +86,7 @@ git push -u origin main
    - `GEMINI_TRANSCRIBE_MODEL=gemini-3.5-transcribe`
    - `GEMINI_MODEL=gemini-3.8-flash`
    - `GEMINI_TIMEOUT_SECONDS=120`
+   - `MAX_DIARIZATION_DURATION_SECONDS=900` *(15-minute limit for multi-speaker diarization and word timestamps with `gemini-3.5-transcribe`)*
    - `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`
 
 ### Step 3: Deploy Frontend on Vercel

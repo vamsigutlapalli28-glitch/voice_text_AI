@@ -6,6 +6,7 @@ import HistoryPage from './pages/HistoryPage.jsx';
 import HomePage from './pages/HomePage.jsx';
 import LiveTranscribePage from './pages/LiveTranscribePage.jsx';
 import LoginPage from './pages/LoginPage.jsx';
+import MultilingualVoiceAssistantPage from './pages/MultilingualVoiceAssistantPage.jsx';
 import RegisterPage from './pages/RegisterPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import TranscribePage from './pages/TranscribePage.jsx';
@@ -39,6 +40,14 @@ export default function App() {
           element={
             <ProtectedRoute>
               <LiveTranscribePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/assistant"
+          element={
+            <ProtectedRoute>
+              <MultilingualVoiceAssistantPage />
             </ProtectedRoute>
           }
         />

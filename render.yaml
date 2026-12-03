@@ -46,3 +46,5 @@ services:
         sync: false
       - key: MAX_UPLOAD_SIZE_MB
         value: "25"
+      - key: MAX_DIARIZATION_DURATION_SECONDS
+        value: "900"

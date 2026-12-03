@@ -229,6 +229,131 @@ export async function transcribeLiveAudio(options) {
   return postAudioTranscription('/api/transcribe/live', options);
 }
 
+// =========================================================================
+// Multilingual Voice Assistant & Multi-Speaker Conversations API
+// =========================================================================
+
+export async function createMultilingualConversation({
+  file,
+  filename,
+  title = '',
+  targetLanguage = 'en',
+  languageMode = 'auto',
+  autoTranslate = true,
+  idempotencyKey = '',
+  onUploadProgress,
+}) {
+  const formData = new FormData();
+  if (filename) {
+    formData.append('file', file, filename);
+  } else {
+    formData.append('file', file);
+  }
+  if (title && title.trim()) {
+    formData.append('title', title.trim());
+  }
+  formData.append('target_language', targetLanguage || 'en');
+  formData.append('language_mode', languageMode || 'auto');
+  formData.append('auto_translate', String(Boolean(autoTranslate)));
+  if (idempotencyKey) {
+    formData.append('idempotency_key', idempotencyKey);
+  }
+
+  const headers = { 'Content-Type': 'multipart/form-data' };
+  if (idempotencyKey) {
+    headers['Idempotency-Key'] = idempotencyKey;
+  }
+
+  const response = await apiClient.post('/api/multilingual/conversations', formData, {
+    headers,
+    onUploadProgress: (progressEvent) => {
+      if (onUploadProgress && progressEvent.total) {
+        const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+        onUploadProgress(percent);
+      }
+    },
+  });
+  return response.data;
+}
+
+export async function fetchMultilingualConversations() {
+  const response = await apiClient.get('/api/multilingual/conversations');
+  return response.data;
+}
+
+export async function fetchMultilingualConversationDetail(conversationId) {
+  const response = await apiClient.get(`/api/multilingual/conversations/${conversationId}`);
+  return response.data;
+}
+
+export async function fetchMultilingualConversationStatus(conversationId) {
+  const response = await apiClient.get(`/api/multilingual/conversations/${conversationId}/status`);
+  return response.data;
+}
+
+export async function fetchConversationAudioBlobUrl(conversationId) {
+  const response = await apiClient.get(`/api/multilingual/conversations/${conversationId}/audio`, {
+    responseType: 'blob',
+  });
+  return URL.createObjectURL(response.data);
+}
+
+export async function retryMultilingualConversation(conversationId) {
+  const response = await apiClient.post(`/api/multilingual/conversations/${conversationId}/retry`);
+  return response.data;
+}
+
+export async function deleteMultilingualConversation(conversationId) {
+  const response = await apiClient.delete(`/api/multilingual/conversations/${conversationId}`);
+  return response.data;
+}
+
+export async function updateConversationSpeaker(speakerId, payload) {
+  const response = await apiClient.patch(`/api/multilingual/speakers/${speakerId}`, payload);
+  return response.data;
+}
+
+export async function updateConversationSegment(segmentId, payload) {
+  const response = await apiClient.patch(`/api/multilingual/segments/${segmentId}`, payload);
+  return response.data;
+}
+
+export async function updateConversationSegmentLanguage(segmentId, language) {
+  const response = await apiClient.patch(`/api/multilingual/segments/${segmentId}/language`, {
+    language,
+  });
+  return response.data;
+}
+
+export async function translateMultilingualConversation(
+  conversationId,
+  { targetLanguage = 'en', force = false } = {}
+) {
+  const response = await apiClient.post(
+    `/api/multilingual/conversations/${conversationId}/translate`,
+    { target_language: targetLanguage, force }
+  );
+  return response.data;
+}
+
+export async function translateConversationSegment(segmentId, targetLanguage = 'en') {
+  const response = await apiClient.post(`/api/multilingual/segments/${segmentId}/translate`, {
+    target_language: targetLanguage,
+  });
+  return response.data;
+}
+
+export async function exportMultilingualConversation(conversationId, format = 'txt', title = 'conversation') {
+  const response = await apiClient.get(`/api/multilingual/conversations/${conversationId}/export`, {
+    params: { format },
+    responseType: 'blob',
+  });
+  const stem = (title || 'conversation').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'conversation';
+  const ext = format.toLowerCase();
+  const suffix = ext === 'srt' || ext === 'vtt' ? `.${ext}` : `-conversation.${ext}`;
+  triggerBlobDownload(response.data, `${stem}${suffix}`);
+}
+
 export function extractApiErrorMessage(error) {
   if (!error?.response || error?.code === 'ECONNABORTED' || error?.code === 'ERR_NETWORK') {
     return 'Unable to connect to the server. Please try again.';

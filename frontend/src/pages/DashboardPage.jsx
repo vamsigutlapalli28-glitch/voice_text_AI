@@ -10,6 +10,7 @@ import {
   Loader2,
   Mic,
   UploadCloud,
+  Users,
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
 import { extractApiErrorMessage, fetchDashboardStats } from '../services/api.js';
@@ -69,7 +70,11 @@ export default function DashboardPage() {
       subtitle="Monitor your PostgreSQL-persisted transcription activity, audio duration, and language stats."
       actions={
         <>
-          <Link to="/transcribe" className="btn btn-primary btn-sm">
+          <Link to="/assistant" className="btn btn-primary btn-sm">
+            <Users size={16} />
+            Voice Assistant
+          </Link>
+          <Link to="/transcribe" className="btn btn-secondary btn-sm">
             <UploadCloud size={16} />
             Quick Upload
           </Link>

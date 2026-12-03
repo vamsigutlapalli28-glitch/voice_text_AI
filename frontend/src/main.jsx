@@ -8,6 +8,7 @@ import './styles/navbar.css';
 import './styles/home.css';
 import './styles/dashboard.css';
 import './styles/transcription.css';
+import './styles/multilingual.css';
 import './styles/responsive.css';
 
 createRoot(document.getElementById('root')).render(

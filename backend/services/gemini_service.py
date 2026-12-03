@@ -46,6 +46,7 @@ class ExtractedAudioResult:
     language_code: Optional[str] = None
     segments: List[Dict[str, Any]] = field(default_factory=list)
     usage: Optional[Dict[str, Any]] = None
+    diarization_fallback_used: bool = False
 
 
 def set_correlation_id(correlation_id: str) -> Any:
@@ -388,9 +389,27 @@ def extract_transcription_output(response: Any) -> ExtractedAudioResult:
                 tx_speaker = get_field(audio_tx, "speaker_label")
                 tx_start = _parse_offset_seconds(get_field(audio_tx, "start_offset"))
                 tx_end = _parse_offset_seconds(get_field(audio_tx, "end_offset"))
+                raw_words = get_field(audio_tx, "words") or []
 
-                if not detected_lang and isinstance(tx_lang, str) and tx_lang.strip():
-                    detected_lang = tx_lang.strip().split("-")[0].lower()
+                seg_words: List[Dict[str, Any]] = []
+                for w in raw_words:
+                    w_get = (lambda o, k: o.get(k)) if isinstance(w, dict) else (lambda o, k: getattr(o, k, None))
+                    w_text = w_get(w, "word")
+                    w_start = _parse_offset_seconds(w_get(w, "start_offset"))
+                    w_end = _parse_offset_seconds(w_get(w, "end_offset"))
+                    if w_text:
+                        seg_words.append({"word": str(w_text), "start": w_start, "end": w_end})
+
+                if tx_start is None and seg_words:
+                    tx_start = seg_words[0]["start"]
+                if tx_end is None and seg_words:
+                    tx_end = seg_words[-1]["end"]
+
+                seg_lang: Optional[str] = None
+                if isinstance(tx_lang, str) and tx_lang.strip():
+                    seg_lang = tx_lang.strip().split("-")[0].lower()
+                    if not detected_lang:
+                        detected_lang = seg_lang
 
                 if isinstance(tx_text, str) and tx_text.strip():
                     cleaned_tx = tx_text.strip()
@@ -400,7 +419,9 @@ def extract_transcription_output(response: Any) -> ExtractedAudioResult:
                             "start": tx_start,
                             "end": tx_end,
                             "speaker": str(tx_speaker).strip() if tx_speaker else None,
+                            "language_code": seg_lang,
                             "text": cleaned_tx,
+                            "words": seg_words,
                         }
                     )
                 continue
@@ -734,3 +755,96 @@ def generate_gemini_audio_json(
     raw_text = _extract_response_text(response)
     parsed = _parse_json_payload(raw_text, operation, cid)
     return parsed, _extract_usage_metadata(response)
+
+
+def generate_gemini_diarized_audio(
+    *,
+    settings: Settings,
+    model: str,
+    audio_path: Path,
+    mime_type: str,
+    file_size_bytes: int,
+    language_hint: Optional[str] = None,
+    operation: str = "multilingual_diarized_transcription",
+    client_factory: GeminiClientFactory = create_gemini_client,
+) -> ExtractedAudioResult:
+    """
+    Transcribe pre-recorded multi-speaker audio with VERBATIM diarization & word timestamps.
+
+    Strictly uses AudioTranscriptionConfigMode.VERBATIM (never SMART, never custom_vocabulary,
+    never developer/system_instruction, never response_mime_type JSON on gemini-3.5-transcribe).
+    """
+    ensure_gemini_configured(settings)
+    cid = get_correlation_id()
+    client = client_factory(settings)
+
+    at_kwargs: Dict[str, Any] = {
+        "mode": types.AudioTranscriptionConfigMode.VERBATIM,
+        "diarization": True,
+        "word_timestamp": True,
+    }
+    cleaned_lang = (language_hint or "").strip().lower()
+    if cleaned_lang and cleaned_lang != "auto":
+        at_kwargs["language_codes"] = [cleaned_lang]
+
+    config = types.GenerateContentConfig(
+        audio_transcription_config=types.AudioTranscriptionConfig(**at_kwargs),
+    )
+
+    uploaded_file: Any = None
+    fallback_used = False
+    try:
+        audio_part, uploaded_file = _prepare_audio_part(
+            client=client,
+            audio_path=audio_path,
+            mime_type=mime_type,
+            file_size_bytes=file_size_bytes,
+            settings=settings,
+            model=model,
+            operation=operation,
+            correlation_id=cid,
+        )
+
+        try:
+            response = _call_with_retry(
+                lambda: client.models.generate_content(
+                    model=model,
+                    contents=[audio_part],
+                    config=config,
+                ),
+                settings=settings,
+                operation=operation,
+                model=model,
+                correlation_id=cid,
+            )
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_400_BAD_REQUEST:
+                logger.warning(
+                    "Diarization config rejected by model endpoint; retrying plain audio-only | cid=%s | model=%s",
+                    cid,
+                    model,
+                )
+                fallback_used = True
+                response = _call_with_retry(
+                    lambda: client.models.generate_content(
+                        model=model,
+                        contents=[audio_part],
+                    ),
+                    settings=settings,
+                    operation=f"{operation}.plain_audio_fallback",
+                    model=model,
+                    correlation_id=cid,
+                )
+            else:
+                raise
+    finally:
+        _cleanup_remote_file(client, uploaded_file, cid)
+
+    extracted = extract_transcription_output(response)
+    extracted.diarization_fallback_used = fallback_used
+    if not extracted.text:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="No speech could be transcribed from this audio recording (empty transcription).",
+        )
+    return extracted

@@ -11,12 +11,14 @@ import {
   Mic,
   Settings,
   User,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { fetchHealth } from '../services/api.js';
 
 const SIDEBAR_LINKS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/assistant', label: 'Voice Assistant', icon: Users },
   { to: '/transcribe', label: 'Audio-to-Text', icon: FileAudio },
   { to: '/live', label: 'Live Microphone', icon: Mic },
   { to: '/history', label: 'History', icon: History },

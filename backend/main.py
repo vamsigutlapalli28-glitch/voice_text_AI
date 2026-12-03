@@ -20,6 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from api.auth import router as auth_router
 from api.dashboard import router as dashboard_router
 from api.languages import router as languages_router
+from api.multilingual_assistant import router as multilingual_router
 from api.system import router as system_router
 from api.transcription import router as transcription_router
 from api.translation import router as translation_router
@@ -47,6 +48,7 @@ OPENAPI_TAGS = [
     {"name": "Languages", "description": "Supported multilingual speech-to-text language catalog."},
     {"name": "Translation", "description": "Online AI transcript translation endpoints."},
     {"name": "Transliteration", "description": "Romanized Indian language phonetic transliteration endpoints."},
+    {"name": "Multilingual Assistant", "description": "Multi-speaker diarization, per-segment translation, and conversation management."},
     {"name": "Dashboard", "description": "User transcription metrics and usage analytics."},
 ]
 
@@ -55,6 +57,7 @@ OPENAPI_TAGS = [
 async def lifespan(_app: FastAPI):
     """Initialize required temporary storage directories on startup."""
     settings.resolved_upload_dir.mkdir(parents=True, exist_ok=True)
+    settings.resolved_conversation_audio_dir.mkdir(parents=True, exist_ok=True)
     settings.resolved_output_dir.mkdir(parents=True, exist_ok=True)
     logger.info(
         "VoiceText AI backend starting | env=%s | api_version=%s | transcribe_model=%s | text_model=%s | online_only=True",
@@ -184,4 +187,5 @@ app.include_router(transcription_router)
 app.include_router(languages_router)
 app.include_router(translation_router)
 app.include_router(transliteration_router)
+app.include_router(multilingual_router)
 app.include_router(dashboard_router)
