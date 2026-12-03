@@ -243,6 +243,8 @@ def _build_conversation_txt(detail: ConversationDetailResponse) -> bytes:
         lang_part = f" ({seg.detected_language_name or seg.detected_language})" if seg.detected_language else ""
         lines.append(f"{time_part}{seg.speaker_display_name}{lang_part}:")
         lines.append(f"  Original: {seg.original_text}")
+        if getattr(seg, "romanized_text", None):
+            lines.append(f"  Romanized: {seg.romanized_text}")
         tr_text = _pick_segment_translation(seg, detail.target_language)
         if tr_text:
             lines.append(f"  Translation ({detail.target_language}): {tr_text}")
@@ -285,6 +287,13 @@ def _build_conversation_pdf(detail: ConversationDetailResponse) -> bytes:
             )
         )
         story.append(Paragraph(escape(seg.original_text).replace("\n", "<br/>"), styles["Normal"]))
+        if getattr(seg, "romanized_text", None):
+            story.append(
+                Paragraph(
+                    f"<i>Romanized: {escape(seg.romanized_text)}</i>",
+                    styles["Normal"],
+                )
+            )
         tr_text = _pick_segment_translation(seg, detail.target_language)
         if tr_text:
             story.append(
@@ -319,6 +328,8 @@ def _build_conversation_docx(detail: ConversationDetailResponse) -> bytes:
         run = p.add_run(f"{time_part}{seg.speaker_display_name}{lang_part}\n")
         run.bold = True
         p.add_run(f"Original: {seg.original_text}")
+        if getattr(seg, "romanized_text", None):
+            p.add_run(f"\nRomanized: {seg.romanized_text}")
         tr_text = _pick_segment_translation(seg, detail.target_language)
         if tr_text:
             p.add_run(f"\nTranslation ({detail.target_language}): {tr_text}")

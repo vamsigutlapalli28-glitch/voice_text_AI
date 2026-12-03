@@ -37,6 +37,7 @@ class ConversationSpeakerResponse(BaseModel):
 
     id: int
     conversation_id: int
+    speaker_key: str = "speaker_1"
     speaker_label: str
     display_name: str
     color_hex: str
@@ -53,6 +54,7 @@ class ConversationSegmentResponse(BaseModel):
     id: int
     conversation_id: int
     speaker_id: int
+    speaker_key: str = "speaker_1"
     speaker_label: str
     speaker_display_name: str
     speaker_color: str
@@ -62,6 +64,7 @@ class ConversationSegmentResponse(BaseModel):
     detected_language: Optional[str] = None
     detected_language_name: Optional[str] = None
     original_text: str
+    romanized_text: Optional[str] = None
     confidence: Optional[float] = None
     translations: List[SegmentTranslationResponse] = Field(default_factory=list)
     created_at: datetime
@@ -113,6 +116,8 @@ class ConversationDetailResponse(ConversationSummaryResponse):
 
     has_timestamps: bool = False
     audio_available: bool = False
+    diarization_status: str = "diarized"
+    speaker_attribution_missing: bool = False
     speakers: List[ConversationSpeakerResponse] = Field(default_factory=list)
     segments: List[ConversationSegmentResponse] = Field(default_factory=list)
 
@@ -182,6 +187,18 @@ class TranslateSegmentRequest(BaseModel):
     """Translate or retranslate an individual conversation segment."""
 
     target_language: str = Field(default="en", min_length=2, max_length=32)
+
+
+class RomanizeConversationRequest(BaseModel):
+    """Romanize all eligible non-Latin-script segments of a conversation."""
+
+    force: bool = False
+
+
+class RomanizeSegmentRequest(BaseModel):
+    """Romanize or re-romanize an individual conversation segment into Latin script."""
+
+    language: Optional[str] = Field(default=None, min_length=2, max_length=32)
 
 
 ConversationExportFormat = Literal["txt", "pdf", "docx", "srt", "vtt"]

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Edit3, Globe, Languages, Loader2, Play } from 'lucide-react';
+import { AlertTriangle, Edit3, Globe, Languages, Loader2, Play, Sparkles } from 'lucide-react';
 import TranscriptEditor from './TranscriptEditor.jsx';
 
 const SEGMENT_LANGUAGES = [
@@ -20,6 +20,13 @@ const SEGMENT_LANGUAGES = [
   { code: 'ja', label: 'Japanese' },
 ];
 
+const VIEW_MODES = [
+  { id: 'all', label: 'Show All Three' },
+  { id: 'original', label: 'Original Script' },
+  { id: 'romanized', label: 'Romanized Script' },
+  { id: 'translated', label: 'English Translation' },
+];
+
 function formatTimeRange(start, end) {
   if (start == null && end == null) return 'No timestamp';
   const s = start != null ? `${start.toFixed(1)}s` : '?';
@@ -38,15 +45,22 @@ export default function SpeakerTranscript({
   speakers = [],
   targetLanguage = 'en',
   activeSegmentId = null,
+  diarizationStatus = 'diarized',
+  speakerAttributionMissing = false,
+  romanizingAll = false,
   onPlaySegment,
   onSaveSegmentText,
   onChangeSegmentSpeaker,
   onChangeSegmentLanguage,
   onRetranslateSegment,
+  onRomanizeSegment,
+  onRomanizeAll,
 }) {
+  const [viewMode, setViewMode] = useState('all');
   const [editingSegmentId, setEditingSegmentId] = useState(null);
   const [busySegmentId, setBusySegmentId] = useState(null);
   const [translatingSegmentId, setTranslatingSegmentId] = useState(null);
+  const [romanizingSegmentId, setRomanizingSegmentId] = useState(null);
   const [segmentError, setSegmentError] = useState('');
 
   if (!segments.length) {
@@ -57,12 +71,18 @@ export default function SpeakerTranscript({
           <h3>Chronological Multi-Speaker Transcript</h3>
           <p>
             Upload or record an audio conversation and start processing to inspect speaker-separated
-            original transcriptions, timestamps, and individual translations here.
+            original transcriptions, Romanized scripts, timestamps, and per-speaker translations here.
           </p>
         </div>
       </section>
     );
   }
+
+  const showOriginal = viewMode === 'all' || viewMode === 'original';
+  const showRomanized = viewMode === 'all' || viewMode === 'romanized';
+  const showTranslated = viewMode === 'all' || viewMode === 'translated';
+  const visibleColumnCount = [showOriginal, showRomanized, showTranslated].filter(Boolean).length;
+  const colClass = `mva-segment-columns cols-${visibleColumnCount}`;
 
   const handleSaveText = async (segmentId, nextText) => {
     setBusySegmentId(segmentId);
@@ -113,6 +133,24 @@ export default function SpeakerTranscript({
     }
   };
 
+  const handleRomanize = async (segmentId, langCode) => {
+    if (!onRomanizeSegment) return;
+    setRomanizingSegmentId(segmentId);
+    setSegmentError('');
+    try {
+      await onRomanizeSegment(segmentId, langCode);
+    } catch (err) {
+      setSegmentError(err?.message || 'Unable to Romanize segment.');
+    } finally {
+      setRomanizingSegmentId(null);
+    }
+  };
+
+  const translationHeaderLabel =
+    targetLanguage && targetLanguage !== 'en'
+      ? `Translation (${targetLanguage.toUpperCase()})`
+      : 'English Translation';
+
   return (
     <section className="card mva-card" aria-label="Chronological multi-speaker transcript">
       <div className="panel-header">
@@ -120,7 +158,53 @@ export default function SpeakerTranscript({
           <Globe size={18} className="accent-icon" />
           <h2>Speaker-Separated Conversation ({segments.length} turns)</h2>
         </div>
+
+        <div className="mva-view-tabs" role="tablist" aria-label="Transcript script view">
+          {VIEW_MODES.map((mode) => {
+            const label =
+              mode.id === 'translated' ? translationHeaderLabel : mode.label;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                role="tab"
+                aria-selected={viewMode === mode.id}
+                className={`btn btn-sm ${viewMode === mode.id ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setViewMode(mode.id)}
+              >
+                {label}
+              </button>
+            );
+          })}
+
+          {onRomanizeAll && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={romanizingAll}
+              onClick={onRomanizeAll}
+            >
+              {romanizingAll ? (
+                <Loader2 size={13} className="spin" />
+              ) : (
+                <Sparkles size={13} />
+              )}
+              Romanize All Segments
+            </button>
+          )}
+        </div>
       </div>
+
+      {(speakerAttributionMissing || diarizationStatus === 'unattributed') && (
+        <div className="mva-banner-warning" role="status">
+          <AlertTriangle size={16} />
+          <span>
+            Speaker attribution was missing from this model response; segments are marked{' '}
+            <strong>Unattributed</strong> rather than guessing speaker identities. You can
+            reassign speaker labels per turn below.
+          </span>
+        </div>
+      )}
 
       {segmentError && (
         <div className="alert-error" role="alert">
@@ -134,6 +218,7 @@ export default function SpeakerTranscript({
           const isEditing = editingSegmentId === seg.id;
           const isBusy = busySegmentId === seg.id;
           const isTranslating = translatingSegmentId === seg.id;
+          const isRomanizing = romanizingSegmentId === seg.id;
           const tr = getSegmentTranslation(seg, targetLanguage);
 
           return (
@@ -203,63 +288,96 @@ export default function SpeakerTranscript({
                 </div>
               </div>
 
-              <div className="mva-segment-columns">
-                <div className="mva-speech-box">
-                  <div className="mva-speech-box-label">
-                    <span>
-                      Original Speech
-                      {seg.detected_language_name ? ` • ${seg.detected_language_name}` : ''}
-                    </span>
-                    {!isEditing && (
+              <div className={colClass}>
+                {showOriginal && (
+                  <div className="mva-speech-box">
+                    <div className="mva-speech-box-label">
+                      <span>
+                        Original Speech
+                        {seg.detected_language_name ? ` • ${seg.detected_language_name}` : ''}
+                      </span>
+                      {!isEditing && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setEditingSegmentId(seg.id)}
+                          aria-label={`Edit original text for turn ${seg.sequence_number}`}
+                        >
+                          <Edit3 size={12} />
+                          Edit
+                        </button>
+                      )}
+                    </div>
+
+                    {isEditing ? (
+                      <TranscriptEditor
+                        initialText={seg.original_text}
+                        saving={isBusy}
+                        onSave={(text) => handleSaveText(seg.id, text)}
+                        onCancel={() => setEditingSegmentId(null)}
+                      />
+                    ) : (
+                      <p className="mva-speech-text">{seg.original_text}</p>
+                    )}
+                  </div>
+                )}
+
+                {showRomanized && (
+                  <div className="mva-speech-box">
+                    <div className="mva-speech-box-label">
+                      <span>Romanized Script</span>
+                      {onRomanizeSegment && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={isRomanizing || romanizingAll}
+                          onClick={() => handleRomanize(seg.id, seg.detected_language)}
+                          aria-label={`Romanize turn ${seg.sequence_number}`}
+                        >
+                          {isRomanizing ? (
+                            <Loader2 size={12} className="spin" />
+                          ) : (
+                            <Sparkles size={12} />
+                          )}
+                          {seg.romanized_text ? 'Re-romanize' : 'Romanize'}
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="mva-speech-text">
+                      {seg.romanized_text ||
+                        'Not Romanized yet. Click Romanize or Romanize All Segments.'}
+                    </p>
+                  </div>
+                )}
+
+                {showTranslated && (
+                  <div className="mva-speech-box">
+                    <div className="mva-speech-box-label">
+                      <span>Translation ({tr?.target_language_name || targetLanguage})</span>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
-                        onClick={() => setEditingSegmentId(seg.id)}
-                        aria-label={`Edit original text for turn ${seg.sequence_number}`}
+                        disabled={isTranslating}
+                        onClick={() => handleRetranslate(seg.id)}
+                        aria-label={`Translate turn ${seg.sequence_number}`}
                       >
-                        <Edit3 size={12} />
-                        Edit
+                        {isTranslating ? (
+                          <Loader2 size={12} className="spin" />
+                        ) : (
+                          <Languages size={12} />
+                        )}
+                        {tr ? 'Retranslate' : 'Translate'}
                       </button>
-                    )}
+                    </div>
+
+                    <p className="mva-speech-text">
+                      {tr
+                        ? tr.translated_text
+                        : 'Not translated yet. Click Translate or use Translate All Segments.'}
+                    </p>
                   </div>
-
-                  {isEditing ? (
-                    <TranscriptEditor
-                      initialText={seg.original_text}
-                      saving={isBusy}
-                      onSave={(text) => handleSaveText(seg.id, text)}
-                      onCancel={() => setEditingSegmentId(null)}
-                    />
-                  ) : (
-                    <p className="mva-speech-text">{seg.original_text}</p>
-                  )}
-                </div>
-
-                <div className="mva-speech-box">
-                  <div className="mva-speech-box-label">
-                    <span>Translation ({tr?.target_language_name || targetLanguage})</span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={isTranslating}
-                      onClick={() => handleRetranslate(seg.id)}
-                      aria-label={`Translate turn ${seg.sequence_number}`}
-                    >
-                      {isTranslating ? (
-                        <Loader2 size={12} className="spin" />
-                      ) : (
-                        <Languages size={12} />
-                      )}
-                      {tr ? 'Retranslate' : 'Translate'}
-                    </button>
-                  </div>
-
-                  <p className="mva-speech-text">
-                    {tr
-                      ? tr.translated_text
-                      : 'Not translated yet. Click Translate or use Translate All Segments.'}
-                  </p>
-                </div>
+                )}
               </div>
             </article>
           );

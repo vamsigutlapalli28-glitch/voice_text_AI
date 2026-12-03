@@ -20,6 +20,8 @@ import {
   fetchMultilingualConversationStatus,
   fetchMultilingualConversations,
   retryMultilingualConversation,
+  romanizeConversationSegment,
+  romanizeMultilingualConversation,
   translateConversationSegment,
   translateMultilingualConversation,
   updateConversationSegment,
@@ -38,7 +40,7 @@ export default function MultilingualVoiceAssistantPage() {
   const audioRef = useRef(null);
   const pollTimerRef = useRef(null);
 
-  const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedFiles, setSelectedFiles] = useState([]);
   const [title, setTitle] = useState('');
   const [languageMode, setLanguageMode] = useState('auto');
   const [targetLanguage, setTargetLanguage] = useState('en');
@@ -46,9 +48,11 @@ export default function MultilingualVoiceAssistantPage() {
 
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [batchStatusText, setBatchStatusText] = useState('');
   const [uploadError, setUploadError] = useState('');
   const [retrying, setRetrying] = useState(false);
   const [translatingAll, setTranslatingAll] = useState(false);
+  const [romanizingAll, setRomanizingAll] = useState(false);
 
   const [historyLoading, setHistoryLoading] = useState(true);
   const [conversations, setConversations] = useState([]);
@@ -168,7 +172,7 @@ export default function MultilingualVoiceAssistantPage() {
   const handleStartProcessing = async (event) => {
     event.preventDefault();
     if (isUploading) return;
-    if (!selectedFile) {
+    if (!selectedFiles.length) {
       setUploadError('Please select or record an audio file first.');
       return;
     }
@@ -176,22 +180,48 @@ export default function MultilingualVoiceAssistantPage() {
     setIsUploading(true);
     setUploadError('');
     setUploadProgress(0);
+    setBatchStatusText('');
+
+    const failures = [];
+    let latestConversation = null;
 
     try {
-      const detail = await createMultilingualConversation({
-        file: selectedFile,
-        title,
-        targetLanguage,
-        languageMode,
-        autoTranslate,
-        idempotencyKey: createIdempotencyKey(),
-        onUploadProgress: setUploadProgress,
-      });
-      setActiveConversation(detail);
-      await loadHistory();
-    } catch (err) {
-      setUploadError(extractApiErrorMessage(err));
+      for (let idx = 0; idx < selectedFiles.length; idx += 1) {
+        const file = selectedFiles[idx];
+        const perFileTitle =
+          selectedFiles.length > 1
+            ? title?.trim()
+              ? `${title.trim()} (${idx + 1}/${selectedFiles.length})`
+              : ''
+            : title;
+        if (selectedFiles.length > 1) {
+          setBatchStatusText(`Uploading file ${idx + 1} of ${selectedFiles.length}: ${file.name}`);
+        }
+        setUploadProgress(0);
+        try {
+          const detail = await createMultilingualConversation({
+            file,
+            title: perFileTitle,
+            targetLanguage,
+            languageMode,
+            autoTranslate,
+            idempotencyKey: createIdempotencyKey(),
+            onUploadProgress: setUploadProgress,
+          });
+          latestConversation = detail;
+          setActiveConversation(detail);
+        } catch (err) {
+          failures.push(`${file.name}: ${extractApiErrorMessage(err)}`);
+        }
+      }
+      if (latestConversation) {
+        await loadHistory();
+      }
+      if (failures.length > 0) {
+        setUploadError(failures.join(' | '));
+      }
     } finally {
+      setBatchStatusText('');
       setIsUploading(false);
     }
   };
@@ -300,6 +330,31 @@ export default function MultilingualVoiceAssistantPage() {
     }
   };
 
+  const handleRomanizeSegment = async (segmentId, langCode) => {
+    try {
+      await romanizeConversationSegment(segmentId, langCode);
+      if (activeConversation?.id) {
+        await loadConversationDetail(activeConversation.id);
+      }
+    } catch (err) {
+      throw new Error(extractApiErrorMessage(err));
+    }
+  };
+
+  const handleRomanizeAll = async () => {
+    if (!activeConversation?.id) return;
+    setRomanizingAll(true);
+    setUploadError('');
+    try {
+      const updated = await romanizeMultilingualConversation(activeConversation.id, { force: true });
+      setActiveConversation(updated);
+    } catch (err) {
+      setUploadError(extractApiErrorMessage(err));
+    } finally {
+      setRomanizingAll(false);
+    }
+  };
+
   const handleExport = async (conversationId, fmt, convTitle) => {
     try {
       await exportMultilingualConversation(conversationId, fmt, convTitle);
@@ -388,10 +443,11 @@ export default function MultilingualVoiceAssistantPage() {
         <div className="mva-workspace-grid">
           <div className="mva-stack">
             <AudioUploadPanel
-              selectedFile={selectedFile}
-              onSelectFile={setSelectedFile}
+              selectedFiles={selectedFiles}
+              onSelectFiles={setSelectedFiles}
               isUploading={isUploading}
               uploadProgress={uploadProgress}
+              batchStatusText={batchStatusText}
               errorMessage={uploadError}
               onClearError={setUploadError}
               onStartProcessing={handleStartProcessing}
@@ -455,11 +511,16 @@ export default function MultilingualVoiceAssistantPage() {
               speakers={activeConversation?.speakers || []}
               targetLanguage={activeConversation?.target_language || targetLanguage}
               activeSegmentId={activeSegmentId}
+              diarizationStatus={activeConversation?.diarization_status || 'diarized'}
+              speakerAttributionMissing={Boolean(activeConversation?.speaker_attribution_missing)}
+              romanizingAll={romanizingAll}
               onPlaySegment={handlePlaySegment}
               onSaveSegmentText={handleSaveSegmentText}
               onChangeSegmentSpeaker={handleChangeSegmentSpeaker}
               onChangeSegmentLanguage={handleChangeSegmentLanguage}
               onRetranslateSegment={handleRetranslateSegment}
+              onRomanizeSegment={handleRomanizeSegment}
+              onRomanizeAll={handleRomanizeAll}
             />
 
             <ConversationExport

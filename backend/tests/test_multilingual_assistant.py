@@ -569,3 +569,353 @@ def test_full_multilingual_conversation_lifecycle_and_partial_translation(tmp_pa
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_speaker_parsing_variants_and_no_silent_single_speaker_fabrication() -> None:
+    """Verify Markdown header/inline/JSON speaker parsing and strict non-fabrication when unattributed."""
+    settings = Settings(_env_file=None, gemini_api_key="AIzaSyTestKey000")
+
+    # 1. Markdown bold speaker headings separated by blank lines (exact required output style)
+    md_result = ExtractedAudioResult(
+        text=(
+            "**Speaker 1**\nHello, how are you?\n\n"
+            "**Speaker 2**\nI am fine, thank you!\n\n"
+            "**Speaker 1**\nWhere are you going?\n\n"
+            "**Speaker 2**\nI am going to college."
+        ),
+        segments=[],
+    )
+    parsed_md = parse_diarized_segments(md_result, settings=settings)
+    assert [s.canonical_label for s in parsed_md.speakers] == ["Speaker 1", "Speaker 2"]
+    assert [seg.speaker_label for seg in parsed_md.segments] == [
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 1",
+        "Speaker 2",
+    ]
+    assert [seg.original_text for seg in parsed_md.segments] == [
+        "Hello, how are you?",
+        "I am fine, thank you!",
+        "Where are you going?",
+        "I am going to college.",
+    ]
+    assert parsed_md.speaker_attribution_missing is False
+
+    # 2. Inline timestamped Person 1/2/3 parsing
+    ts_result = ExtractedAudioResult(
+        text=(
+            "[00:00 - 00:02] Person 1: Good morning.\n"
+            "[00:02 - 00:05] Person 2: Namaste!\n"
+            "[00:05 - 00:08] Person 3: Ready to start."
+        ),
+        segments=[],
+    )
+    parsed_ts = parse_diarized_segments(ts_result, settings=settings)
+    assert [s.canonical_label for s in parsed_ts.speakers] == ["Speaker 1", "Speaker 2", "Speaker 3"]
+    assert parsed_ts.segments[0].start_time == 0.0
+    assert parsed_ts.segments[0].end_time == 2.0
+    assert parsed_ts.segments[1].start_time == 2.0
+    assert parsed_ts.segments[1].end_time == 5.0
+    assert parsed_ts.experimental_speaker_warning is True
+
+    # 3. JSON payload segments fallback
+    json_result = ExtractedAudioResult(
+        text='{"segments": [{"speaker": "spk_1", "text": "One."}, {"speaker": "spk_2", "text": "Two."}]}',
+        segments=[],
+    )
+    parsed_json = parse_diarized_segments(json_result, settings=settings)
+    assert [s.speaker_label for s in parsed_json.segments] == ["Speaker 1", "Speaker 2"]
+
+    # 4. Missing speaker attribution must NEVER silently invent "Speaker 1"
+    plain_result = ExtractedAudioResult(
+        text="This recording has no speaker labels from upstream.",
+        segments=[],
+    )
+    parsed_unattributed = parse_diarized_segments(plain_result, settings=settings)
+    assert parsed_unattributed.speaker_attribution_missing is True
+    assert parsed_unattributed.speakers[0].canonical_label == "Unattributed"
+    assert parsed_unattributed.speakers[0].speaker_key == "unattributed"
+    assert parsed_unattributed.segments[0].speaker_label == "Unattributed"
+    assert parsed_unattributed.segments[0].speaker_key == "unattributed"
+    assert parsed_unattributed.segments[0].start_time is None
+    assert "unattributed" in (parsed_unattributed.warning_message or "").lower()
+
+
+def test_diarized_audio_no_silent_400_fallback_and_response_validation(tmp_path: Path) -> None:
+    """Diarization failures must fail safely rather than retrying plain audio and faking single-speaker."""
+    import pytest
+    from fastapi import HTTPException
+
+    settings = Settings(
+        _env_file=None,
+        gemini_api_key="AIzaSyTestWireDiarizeKey123",
+        gemini_api_version="v1beta",
+        gemini_transcribe_model="gemini-3.5-transcribe",
+        gemini_retry_backoff_seconds=0.0,
+    )
+    audio_file = tmp_path / "sample.wav"
+    audio_bytes = _make_wav_bytes(1.0)
+    audio_file.write_bytes(audio_bytes)
+
+    # 1. HTTP 400 must raise directly without silent second call
+    calls = {"count": 0}
+
+    def err400_handler(_req: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(400, json={"error": {"code": 400, "message": "Invalid diarization config", "status": "INVALID_ARGUMENT"}})
+
+    hc400 = httpx.Client(transport=httpx.MockTransport(err400_handler))
+    c400 = create_gemini_client(settings, http_client=hc400)
+    with pytest.raises(HTTPException) as exc400:
+        generate_gemini_diarized_audio(
+            settings=settings,
+            model="gemini-3.5-transcribe",
+            audio_path=audio_file,
+            mime_type="audio/wav",
+            file_size_bytes=len(audio_bytes),
+            client_factory=lambda _s: c400,
+        )
+    hc400.close()
+    assert exc400.value.status_code == 400
+    assert calls["count"] == 1
+
+    # 2. Empty candidates list triggers HTTP 422 cleanly
+    hc_empty = httpx.Client(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"candidates": []}))
+    )
+    c_empty = create_gemini_client(settings, http_client=hc_empty)
+    with pytest.raises(HTTPException) as exc_empty:
+        generate_gemini_diarized_audio(
+            settings=settings,
+            model="gemini-3.5-transcribe",
+            audio_path=audio_file,
+            mime_type="audio/wav",
+            file_size_bytes=len(audio_bytes),
+            client_factory=lambda _s: c_empty,
+        )
+    hc_empty.close()
+    assert exc_empty.value.status_code == 422
+
+    # 3. Blocked finishReason triggers HTTP 422 cleanly
+    hc_blocked = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, json={"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]})
+        )
+    )
+    c_blocked = create_gemini_client(settings, http_client=hc_blocked)
+    with pytest.raises(HTTPException) as exc_blocked:
+        generate_gemini_diarized_audio(
+            settings=settings,
+            model="gemini-3.5-transcribe",
+            audio_path=audio_file,
+            mime_type="audio/wav",
+            file_size_bytes=len(audio_bytes),
+            client_factory=lambda _s: c_blocked,
+        )
+    hc_blocked.close()
+    assert exc_blocked.value.status_code == 422
+
+
+def test_multi_file_isolation_romanization_single_speaker_and_unattributed_api(tmp_path: Path) -> None:
+    """
+    Verify:
+    1) 2 alternating speakers + bulk & single-segment Romanization + TXT export
+    2) 2 separate uploaded audio files stay isolated (no cross-contamination)
+    3) 1-speaker recording sets diarization_status='single_speaker'
+    4) Unattributed model output marks speaker='Unattributed' & diarization_status='unattributed'
+    5) Empty audio file rejected & Gemini empty candidates marks job failed safely
+    """
+    engine, SessionLocal = _create_isolated_db(tmp_path)
+    mode = {"scenario": "two_speakers"}
+
+    def fake_generate_content(**kwargs):
+        model = kwargs.get("model", "")
+        if model == "gemini-3.5-transcribe":
+            sc = mode["scenario"]
+            if sc == "two_speakers":
+                parts = [
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="నమస్కారం, ఎలా ఉన్నారు?",
+                            language_code="te-IN",
+                            speaker_label="spk_1",
+                            start_offset="0.0s",
+                            end_offset="2.0s",
+                            words=[],
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="मैं ठीक हूँ, धन्यवाद!",
+                            language_code="hi-IN",
+                            speaker_label="spk_2",
+                            start_offset="2.1s",
+                            end_offset="4.0s",
+                            words=[],
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="Where are we going today?",
+                            language_code="en-US",
+                            speaker_label="spk_1",
+                            start_offset="4.2s",
+                            end_offset="6.0s",
+                            words=[],
+                        ),
+                    ),
+                ]
+                return SimpleNamespace(text=None, candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
+            if sc == "single_speaker":
+                parts = [
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="Solo narration only.",
+                            language_code="en-US",
+                            speaker_label="spk_1",
+                            start_offset="0.0s",
+                            end_offset="2.0s",
+                            words=[],
+                        ),
+                    )
+                ]
+                return SimpleNamespace(text=None, candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
+            if sc == "unattributed":
+                return SimpleNamespace(
+                    text=None,
+                    candidates=[
+                        SimpleNamespace(
+                            content=SimpleNamespace(
+                                parts=[SimpleNamespace(text="Plain text without any speaker tags.", audio_transcription=None)]
+                            )
+                        )
+                    ],
+                )
+            if sc == "empty_candidates":
+                return SimpleNamespace(text=None, candidates=[])
+
+        prompt = str(kwargs.get("contents"))
+        if "transliterat" in str(kwargs.get("config")).lower():
+            if "నమస్కారం" in prompt:
+                return SimpleNamespace(text='{"romanized_text": "Namaskaram, ela unnaru?"}')
+            if "मैं ठीक हूँ" in prompt:
+                return SimpleNamespace(text='{"romanized_text": "Main theek hoon, dhanyavaad!"}')
+        if "నమస్కారం" in prompt:
+            return SimpleNamespace(text="Hello, how are you?")
+        if "मैं ठीक हूँ" in prompt:
+            return SimpleNamespace(text="I am fine, thank you!")
+        return SimpleNamespace(text=prompt)
+
+    fake_client = SimpleNamespace(
+        models=SimpleNamespace(generate_content=fake_generate_content),
+        files=SimpleNamespace(),
+    )
+    _setup_overrides(tmp_path, SessionLocal, fake_client=fake_client)
+
+    try:
+        with TestClient(app) as client:
+            reg = client.post(
+                "/api/auth/register",
+                json={"name": "Batch Tester", "email": "batch@example.com", "password": "Password123!"},
+            ).json()
+            headers = {"Authorization": f"Bearer {reg['access_token']}"}
+            wav_bytes = _make_wav_bytes(1.5)
+
+            # Empty audio file is rejected immediately
+            empty_res = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("empty.wav", b"", "audio/wav")},
+            )
+            assert empty_res.status_code == 400
+
+            # 1) 2-speaker conversation + Romanization + TXT export
+            mode["scenario"] = "two_speakers"
+            r1 = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("file1.wav", wav_bytes, "audio/wav")},
+                data={"title": "Recording One", "auto_translate": "true", "target_language": "en"},
+            )
+            assert r1.status_code == 202
+            c1_id = r1.json()["id"]
+
+            d1 = client.get(f"/api/multilingual/conversations/{c1_id}", headers=headers).json()
+            assert d1["speaker_count"] == 2
+            assert d1["diarization_status"] == "diarized"
+            assert d1["speaker_attribution_missing"] is False
+            assert [s["speaker_label"] for s in d1["segments"]] == ["Speaker 1", "Speaker 2", "Speaker 1"]
+            assert [s["speaker_key"] for s in d1["segments"]] == ["speaker_1", "speaker_2", "speaker_1"]
+
+            # Bulk romanization + single-segment romanization keep all speakers separated
+            rom_all = client.post(f"/api/multilingual/conversations/{c1_id}/romanize", headers=headers, json={"force": True})
+            assert rom_all.status_code == 200
+            rom_data = rom_all.json()
+            assert rom_data["segments"][0]["romanized_text"] == "Namaskaram, ela unnaru?"
+            assert rom_data["segments"][1]["romanized_text"] == "Main theek hoon, dhanyavaad!"
+            assert rom_data["segments"][2]["romanized_text"] == "Where are we going today?"
+            assert all(t["target_language"] != "roman" for t in rom_data["segments"][0]["translations"])
+
+            seg0_id = rom_data["segments"][0]["id"]
+            rom_single = client.post(f"/api/multilingual/segments/{seg0_id}/romanize", headers=headers, json={"language": "te"})
+            assert rom_single.status_code == 200
+            assert rom_single.json()["romanized_text"] == "Namaskaram, ela unnaru?"
+
+            txt_exp = client.get(f"/api/multilingual/conversations/{c1_id}/export?format=txt", headers=headers)
+            assert txt_exp.status_code == 200
+            assert "Romanized: Namaskaram, ela unnaru?" in txt_exp.text
+
+            # 2) Separate second upload (single speaker) stays isolated from c1_id
+            mode["scenario"] = "single_speaker"
+            r2 = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("file2.wav", wav_bytes, "audio/wav")},
+                data={"title": "Recording Two", "auto_translate": "false"},
+            )
+            assert r2.status_code == 202
+            c2_id = r2.json()["id"]
+            assert c2_id != c1_id
+            d2 = client.get(f"/api/multilingual/conversations/{c2_id}", headers=headers).json()
+            assert d2["speaker_count"] == 1
+            assert d2["diarization_status"] == "single_speaker"
+            assert d2["segments"][0]["original_text"] == "Solo narration only."
+            # Confirm Recording One was not altered by Recording Two
+            assert len(client.get(f"/api/multilingual/conversations/{c1_id}", headers=headers).json()["segments"]) == 3
+
+            # 3) Unattributed response sets Unattributed cleanly without faking Speaker 1 or timestamps
+            mode["scenario"] = "unattributed"
+            r3 = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("unattributed.wav", wav_bytes, "audio/wav")},
+                data={"auto_translate": "false"},
+            )
+            assert r3.status_code == 202
+            d3 = client.get(f"/api/multilingual/conversations/{r3.json()['id']}", headers=headers).json()
+            assert d3["speaker_count"] == 0
+            assert d3["diarization_status"] == "unattributed"
+            assert d3["speaker_attribution_missing"] is True
+            assert d3["has_timestamps"] is False
+            assert d3["speakers"][0]["speaker_label"] == "Unattributed"
+            assert d3["segments"][0]["speaker_label"] == "Unattributed"
+
+            # 4) Empty candidates failure marks conversation status='failed' safely
+            mode["scenario"] = "empty_candidates"
+            r4 = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("failed.wav", wav_bytes, "audio/wav")},
+                data={"auto_translate": "false"},
+            )
+            assert r4.status_code == 202
+            d4 = client.get(f"/api/multilingual/conversations/{r4.json()['id']}", headers=headers).json()
+            assert d4["status"] == "failed"
+            assert "zero candidates" in (d4["error_message"] or "").lower()
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

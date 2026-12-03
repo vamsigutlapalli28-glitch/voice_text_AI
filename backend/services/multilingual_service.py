@@ -40,12 +40,25 @@ from services.gemini_service import (
     GeminiClientFactory,
     create_gemini_client,
     generate_gemini_diarized_audio,
+    generate_gemini_text,
     get_correlation_id,
     resolve_audio_mime_type,
 )
 from services.language_service import resolve_language_metadata
-from services.segment_translation import translate_conversation_segments, translate_single_segment
-from services.speaker_service import parse_diarized_segments
+from services.segment_translation import (
+    _upsert_translation_row,
+    translate_conversation_segments,
+    translate_single_segment,
+)
+from services.speaker_service import (
+    UNATTRIBUTED_LABEL,
+    parse_diarized_segments,
+    speaker_label_to_key,
+)
+from services.transliteration_service import (
+    ROMANIZATION_LANGUAGE_SPECS,
+    transliterate_to_roman,
+)
 
 logger = logging.getLogger("voicetext_ai.multilingual")
 
@@ -301,7 +314,9 @@ def process_conversation_job(
                 if seg.end_time is not None:
                     max_end_time = max(max_end_time or 0.0, seg.end_time)
 
-            conversation.speaker_count = len(parsed.speakers)
+            conversation.speaker_count = len(
+                [s for s in parsed.speakers if s.speaker_key != "unattributed"]
+            )
             conversation.experimental_speaker_warning = parsed.experimental_speaker_warning
             if conversation.duration_seconds is None and max_end_time is not None:
                 conversation.duration_seconds = round(max_end_time, 2)
@@ -430,21 +445,19 @@ def get_owned_segment(db: Session, *, user_id: int, segment_id: int) -> Conversa
 
 
 def _to_segment_response(seg: ConversationSegment) -> ConversationSegmentResponse:
-    return ConversationSegmentResponse(
-        id=seg.id,
-        conversation_id=seg.conversation_id,
-        speaker_id=seg.speaker_id,
-        speaker_label=seg.speaker.speaker_label if seg.speaker else "Speaker 1",
-        speaker_display_name=seg.speaker.display_name if seg.speaker else "Speaker 1",
-        speaker_color=seg.speaker.color_hex if seg.speaker else "#8b5cf6",
-        sequence_number=seg.sequence_number,
-        start_time=seg.start_time,
-        end_time=seg.end_time,
-        detected_language=seg.detected_language,
-        detected_language_name=seg.detected_language_name,
-        original_text=seg.original_text,
-        confidence=seg.confidence,
-        translations=[
+    speaker_label = seg.speaker.speaker_label if seg.speaker else UNATTRIBUTED_LABEL
+    speaker_display_name = seg.speaker.display_name if seg.speaker else UNATTRIBUTED_LABEL
+    speaker_color = seg.speaker.color_hex if seg.speaker else "#64748b"
+
+    romanized_text: Optional[str] = None
+    filtered_translations: List[SegmentTranslationResponse] = []
+    for tr in (seg.translations or []):
+        lang_code = (tr.target_language or "").strip().lower()
+        if lang_code == "roman":
+            if tr.translated_text and tr.translated_text.strip():
+                romanized_text = tr.translated_text.strip()
+            continue
+        filtered_translations.append(
             SegmentTranslationResponse(
                 id=tr.id,
                 segment_id=tr.segment_id,
@@ -456,8 +469,25 @@ def _to_segment_response(seg: ConversationSegment) -> ConversationSegmentRespons
                 created_at=tr.created_at,
                 updated_at=tr.updated_at,
             )
-            for tr in (seg.translations or [])
-        ],
+        )
+
+    return ConversationSegmentResponse(
+        id=seg.id,
+        conversation_id=seg.conversation_id,
+        speaker_id=seg.speaker_id,
+        speaker_key=speaker_label_to_key(speaker_label),
+        speaker_label=speaker_label,
+        speaker_display_name=speaker_display_name,
+        speaker_color=speaker_color,
+        sequence_number=seg.sequence_number,
+        start_time=seg.start_time,
+        end_time=seg.end_time,
+        detected_language=seg.detected_language,
+        detected_language_name=seg.detected_language_name,
+        original_text=seg.original_text,
+        romanized_text=romanized_text,
+        confidence=seg.confidence,
+        translations=filtered_translations,
         created_at=seg.created_at,
         updated_at=seg.updated_at,
     )
@@ -510,6 +540,7 @@ def to_conversation_detail(conv: Conversation) -> ConversationDetailResponse:
             ConversationSpeakerResponse(
                 id=spk.id,
                 conversation_id=spk.conversation_id,
+                speaker_key=speaker_label_to_key(spk.speaker_label),
                 speaker_label=spk.speaker_label,
                 display_name=spk.display_name,
                 color_hex=spk.color_hex,
@@ -520,6 +551,19 @@ def to_conversation_detail(conv: Conversation) -> ConversationDetailResponse:
                 created_at=spk.created_at,
             )
         )
+
+    attributed_speakers = [s for s in speakers_resp if s.speaker_key != "unattributed"]
+    speaker_attribution_missing = any(s.speaker_key == "unattributed" for s in speakers_resp) or (
+        bool(ordered_segments) and len(attributed_speakers) == 0
+    )
+    if speaker_attribution_missing:
+        diarization_status = "unattributed"
+    elif len(attributed_speakers) >= 2:
+        diarization_status = "diarized"
+    elif len(attributed_speakers) == 1:
+        diarization_status = "single_speaker"
+    else:
+        diarization_status = "unattributed"
 
     has_timestamps = any(
         seg.start_time is not None and seg.end_time is not None for seg in ordered_segments
@@ -548,6 +592,8 @@ def to_conversation_detail(conv: Conversation) -> ConversationDetailResponse:
         updated_at=conv.updated_at,
         has_timestamps=has_timestamps,
         audio_available=audio_available,
+        diarization_status=diarization_status,
+        speaker_attribution_missing=speaker_attribution_missing,
         speakers=speakers_resp,
         segments=[_to_segment_response(seg) for seg in ordered_segments],
     )
@@ -638,6 +684,7 @@ def update_speaker_record(
     return ConversationSpeakerResponse(
         id=speaker.id,
         conversation_id=speaker.conversation_id,
+        speaker_key=speaker_label_to_key(speaker.speaker_label),
         speaker_label=speaker.speaker_label,
         display_name=speaker.display_name,
         color_hex=speaker.color_hex,
@@ -762,6 +809,130 @@ def translate_all_owned_conversation_segments(
         else:
             conv.warning_message = None
     db.commit()
+    db.expire_all()
+    return to_conversation_detail(
+        get_owned_conversation(db, user_id=user_id, conversation_id=conversation_id, load_details=True)
+    )
+
+
+def _romanize_segment_row(
+    *,
+    db: Session,
+    segment: ConversationSegment,
+    language_override: Optional[str],
+    settings: Settings,
+    client_factory: GeminiClientFactory,
+) -> SegmentTranslation:
+    """Transliterate one segment into readable Latin script without changing meaning."""
+    raw_lang = (language_override or segment.detected_language or "").strip()
+    resolved_code, resolved_name = resolve_language_metadata(raw_lang) if raw_lang else (None, None)
+    clean_code = (resolved_code or raw_lang.lower()).strip()
+    model_used = settings.effective_text_model
+
+    if clean_code in ROMANIZATION_LANGUAGE_SPECS:
+        result = transliterate_to_roman(
+            text=segment.original_text,
+            language=clean_code,
+            settings=settings,
+            client_factory=client_factory,
+        )
+        romanized = (result.romanized_text or "").strip() or segment.original_text
+        tr_status = "completed"
+    elif segment.original_text.isascii() or clean_code in {"en", "es", "fr", "de", "it", "pt", "nl"}:
+        romanized = segment.original_text.strip()
+        tr_status = "same_script"
+    else:
+        lang_hint = resolved_name or clean_code or "the spoken language"
+        system_instruction = (
+            f"You are an expert phonetic transliterator. Transliterate this {lang_hint} spoken utterance "
+            "into natural, easy-to-read Latin script (English alphabet). Do NOT translate into English meaning; "
+            "preserve exact spoken words phonetically, speaker names, and numbers. "
+            "Return ONLY the Romanized text."
+        )
+        romanized = generate_gemini_text(
+            settings=settings,
+            model=model_used,
+            system_instruction=system_instruction,
+            user_prompt=segment.original_text,
+            temperature=0.05,
+            operation="segment_romanization",
+            client_factory=client_factory,
+        ).strip()
+        if not romanized:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Gemini returned an empty Romanized script output.",
+            )
+        tr_status = "completed"
+
+    row = _upsert_translation_row(
+        db=db,
+        segment_id=segment.id,
+        target_code="roman",
+        target_name="Romanized Script",
+        translated_text=romanized,
+        translation_status=tr_status,
+        model_used=model_used,
+    )
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def romanize_single_owned_segment(
+    db: Session,
+    *,
+    user_id: int,
+    segment_id: int,
+    language: Optional[str],
+    settings: Settings,
+    client_factory: GeminiClientFactory = create_gemini_client,
+) -> ConversationSegmentResponse:
+    segment = get_owned_segment(db, user_id=user_id, segment_id=segment_id)
+    _romanize_segment_row(
+        db=db,
+        segment=segment,
+        language_override=language,
+        settings=settings,
+        client_factory=client_factory,
+    )
+    db.expire_all()
+    refreshed = get_owned_segment(db, user_id=user_id, segment_id=segment_id)
+    return _to_segment_response(refreshed)
+
+
+def romanize_all_owned_conversation_segments(
+    db: Session,
+    *,
+    user_id: int,
+    conversation_id: int,
+    force: bool,
+    settings: Settings,
+    client_factory: GeminiClientFactory = create_gemini_client,
+) -> ConversationDetailResponse:
+    conv = get_owned_conversation(db, user_id=user_id, conversation_id=conversation_id, load_details=True)
+    ordered_segments = sorted(conv.segments or [], key=lambda s: s.sequence_number)
+    if not ordered_segments:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Conversation does not contain transcribed segments to Romanize yet.",
+        )
+
+    for seg in ordered_segments:
+        existing_roman = next(
+            (tr for tr in (seg.translations or []) if (tr.target_language or "").strip().lower() == "roman"),
+            None,
+        )
+        if existing_roman and existing_roman.translated_text and not force:
+            continue
+        _romanize_segment_row(
+            db=db,
+            segment=seg,
+            language_override=None,
+            settings=settings,
+            client_factory=client_factory,
+        )
+
     db.expire_all()
     return to_conversation_detail(
         get_owned_conversation(db, user_id=user_id, conversation_id=conversation_id, load_details=True)

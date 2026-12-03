@@ -32,6 +32,8 @@ from schemas.multilingual import (
     ConversationSegmentResponse,
     ConversationSpeakerResponse,
     ConversationStatusResponse,
+    RomanizeConversationRequest,
+    RomanizeSegmentRequest,
     SegmentLanguageUpdateRequest,
     SegmentUpdateRequest,
     SpeakerUpdateRequest,
@@ -56,6 +58,8 @@ from services.multilingual_service import (
     to_conversation_status,
     translate_all_owned_conversation_segments,
     translate_single_owned_segment,
+    romanize_all_owned_conversation_segments,
+    romanize_single_owned_segment,
     update_segment_language_record,
     update_segment_record,
     update_speaker_record,
@@ -379,6 +383,52 @@ def translate_segment(
         user_id=current_user.id,
         segment_id=segment_id,
         target_language=payload.target_language,
+        settings=settings,
+        client_factory=client_factory,
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/romanize",
+    response_model=ConversationDetailResponse,
+    summary="Romanize all eligible segments of a conversation into Latin script",
+)
+def romanize_conversation(
+    payload: Optional[RomanizeConversationRequest] = None,
+    conversation_id: int = ApiPath(..., ge=1),
+    settings: Settings = Depends(get_settings),
+    client_factory: GeminiClientFactory = Depends(get_client_factory),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ConversationDetailResponse:
+    return romanize_all_owned_conversation_segments(
+        db,
+        user_id=current_user.id,
+        conversation_id=conversation_id,
+        force=payload.force if payload else False,
+        settings=settings,
+        client_factory=client_factory,
+    )
+
+
+@router.post(
+    "/segments/{segment_id}/romanize",
+    response_model=ConversationSegmentResponse,
+    summary="Romanize or re-romanize an individual segment into Latin script",
+)
+def romanize_segment(
+    payload: Optional[RomanizeSegmentRequest] = None,
+    segment_id: int = ApiPath(..., ge=1),
+    settings: Settings = Depends(get_settings),
+    client_factory: GeminiClientFactory = Depends(get_client_factory),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ConversationSegmentResponse:
+    return romanize_single_owned_segment(
+        db,
+        user_id=current_user.id,
+        segment_id=segment_id,
+        language=payload.language if payload else None,
         settings=settings,
         client_factory=client_factory,
     )

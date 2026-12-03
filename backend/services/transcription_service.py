@@ -21,6 +21,7 @@ from services.gemini_service import (
     resolve_audio_mime_type,
 )
 from services.language_service import LANGUAGE_DISCLAIMER, resolve_language_metadata
+from services.speaker_service import parse_plain_text_speaker_turns
 
 logger = logging.getLogger("voicetext_ai.transcription")
 
@@ -299,6 +300,10 @@ def transcribe_audio_file(
             transcript_text = extracted.text.strip()
             raw_det_lang = extracted.language_code
             segments = _normalize_segments(extracted.segments)
+            if not segments:
+                text_rows, has_speaker_labels = parse_plain_text_speaker_turns(transcript_text)
+                if has_speaker_labels:
+                    segments = _normalize_segments(text_rows)
 
             # Use the text model (gemini-3.8-flash) for validated JSON language/segment structuring
             # when language auto-detection is needed and the audio response returned plain text.

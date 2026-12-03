@@ -22,6 +22,16 @@ import {
   transliterateText,
 } from '../services/api.js';
 
+function formatSpeakerTag(speaker) {
+  const raw = String(speaker || '').trim();
+  if (!raw) return '';
+  if (/^speaker\b/i.test(raw) || /^unattributed$/i.test(raw)) return raw;
+  const spkMatch = raw.match(/^spk[_-]?(\d+)$/i);
+  if (spkMatch) return `Speaker ${spkMatch[1]}`;
+  if (/^\d+$/.test(raw)) return `Speaker ${raw}`;
+  return raw;
+}
+
 const TRANSLATE_TARGETS = [
   { code: 'en', label: 'English' },
   { code: 'te', label: 'Telugu (తెలుగు)' },
@@ -443,21 +453,28 @@ export default function TranscriptionResultCard({
             <div className="segments-section">
               <h3>
                 {result.supports_diarization
-                  ? 'Speaker Diarization & Timestamps'
+                  ? 'Speaker Dialogue & Timestamps'
                   : 'Timestamped Segments'}
               </h3>
               <div className="segments-list">
-                {result.segments.map((seg, idx) => (
-                  <div key={seg.id ?? idx} className="segment-row">
-                    <span className="segment-time">
-                      {seg.start != null && seg.end != null
-                        ? `${seg.start.toFixed(1)}s – ${seg.end.toFixed(1)}s`
-                        : `#${idx + 1}`}
-                    </span>
-                    {seg.speaker && <span className="segment-speaker">Speaker {seg.speaker}</span>}
-                    <p className="segment-text">{seg.text}</p>
-                  </div>
-                ))}
+                {result.segments.map((seg, idx) => {
+                  const speakerLabel = formatSpeakerTag(seg.speaker);
+                  return (
+                    <div key={seg.id ?? idx} className="segment-row">
+                      <div className="segment-row-header">
+                        {speakerLabel && (
+                          <strong className="segment-speaker">{speakerLabel}</strong>
+                        )}
+                        <span className="segment-time">
+                          {seg.start != null && seg.end != null
+                            ? `${seg.start.toFixed(1)}s – ${seg.end.toFixed(1)}s`
+                            : `#${idx + 1}`}
+                        </span>
+                      </div>
+                      <p className="segment-text">{seg.text}</p>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

@@ -1,6 +1,7 @@
 """Speaker diarization normalization, chronological preservation, and per-segment language detection."""
 
 from dataclasses import dataclass, field
+import json
 import logging
 import re
 from typing import Any, Dict, List, Optional
@@ -31,9 +32,26 @@ SPEAKER_COLOR_PALETTE: List[str] = [
     "#84cc16",  # Lime
 ]
 
-_SPEAKER_LINE_RE = re.compile(
-    r"^\s*(?:\[(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\]\s*)?"
-    r"((?:speaker|spk)[ _-]?\d+|[A-Z])\s*:\s*(.+?)\s*$",
+UNATTRIBUTED_LABEL = "Unattributed"
+UNATTRIBUTED_DISPLAY_NAME = "Unattributed Transcript"
+UNATTRIBUTED_KEY = "unattributed"
+UNATTRIBUTED_COLOR = "#64748b"
+
+# Matches inline: "**Speaker 1:** hello", "[00:01 - 00:04] spk_2: hello", "Person 1 [1.2s-3.4s]: hello"
+_INLINE_SPEAKER_RE = re.compile(
+    r"^\s*(?:\[(\d{1,2}:?\d{0,2}:?\d{0,2}(?:\.\d+)?|\d+(?:\.\d+)?)s?\s*[-–]\s*"
+    r"(\d{1,2}:?\d{0,2}:?\d{0,2}(?:\.\d+)?|\d+(?:\.\d+)?)s?\]\s*)?"
+    r"(?:\*{1,2})?((?:speaker|person|spk)[ _-]?\d+|[A-Z])(?:\*{1,2})?"
+    r"(?:\s*(?:\[|\()(\d{1,2}:?\d{0,2}:?\d{0,2}(?:\.\d+)?|\d+(?:\.\d+)?)s?\s*[-–]\s*"
+    r"(\d{1,2}:?\d{0,2}:?\d{0,2}(?:\.\d+)?|\d+(?:\.\d+)?)s?(?:\]|\)))?"
+    r"\s*:\s*(?:\*{1,2})?\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
+
+# Matches standalone speaker headers like "**Speaker 1**" or "Speaker 2:" followed by lines of speech
+_HEADER_SPEAKER_RE = re.compile(
+    r"^\s*(?:\*{1,2})?((?:speaker|person|spk)[ _-]?\d+)(?:\s*(?:\[|\()(\d{1,2}:?\d{0,2}:?\d{0,2}(?:\.\d+)?|\d+(?:\.\d+)?)s?\s*[-–]\s*"
+    r"(\d{1,2}:?\d{0,2}:?\d{0,2}(?:\.\d+)?|\d+(?:\.\d+)?)s?(?:\]|\)))?(?:\*{1,2})?:?\s*$",
     re.IGNORECASE,
 )
 
@@ -43,6 +61,7 @@ class NormalizedSpeakerInfo:
     """Canonical speaker identity ordered by first chronological appearance."""
 
     canonical_label: str
+    speaker_key: str
     display_name: str
     color_hex: str
     raw_keys: List[str] = field(default_factory=list)
@@ -54,6 +73,7 @@ class ParsedSegmentInfo:
 
     sequence_number: int
     speaker_label: str
+    speaker_key: str
     original_text: str
     start_time: Optional[float] = None
     end_time: Optional[float] = None
@@ -64,10 +84,12 @@ class ParsedSegmentInfo:
 
 @dataclass
 class DiarizedConversationParseResult:
-    """Ordered speakers, ordered turns, and honest warnings for a recording."""
+    """Ordered speakers, ordered turns, attribution state, and honest warnings for a recording."""
 
     speakers: List[NormalizedSpeakerInfo]
     segments: List[ParsedSegmentInfo]
+    diarization_status: str = "diarized"  # diarized | single_speaker | unattributed
+    speaker_attribution_missing: bool = False
     experimental_speaker_warning: bool = False
     warning_message: Optional[str] = None
 
@@ -81,12 +103,44 @@ class _SegmentLangBatchSchema(BaseModel):
     items: List[_SegmentLangItemSchema] = Field(default_factory=list)
 
 
-def normalize_raw_speaker_key(raw_speaker: Optional[str]) -> str:
-    """Normalize heterogeneous SDK speaker identifiers before mapping to Speaker 1..N."""
+def _parse_timestamp_token(token: Optional[str]) -> Optional[float]:
+    """Parse '1.8', '1.8s', '01:05', or '00:01:05.2' into float seconds."""
+    if not token:
+        return None
+    cleaned = token.strip().rstrip("s")
+    if ":" not in cleaned:
+        try:
+            return round(float(cleaned), 3)
+        except ValueError:
+            return None
+    parts = cleaned.split(":")
+    try:
+        nums = [float(p) for p in parts]
+    except ValueError:
+        return None
+    if len(nums) == 2:
+        return round(nums[0] * 60.0 + nums[1], 3)
+    if len(nums) == 3:
+        return round(nums[0] * 3600.0 + nums[1] * 60.0 + nums[2], 3)
+    return None
+
+
+def speaker_label_to_key(label: Optional[str]) -> str:
+    """Convert 'Speaker 1' -> 'speaker_1' or 'Unattributed' -> 'unattributed'."""
+    cleaned = (label or "").strip().lower()
+    if not cleaned or cleaned == "unattributed":
+        return UNATTRIBUTED_KEY
+    normalized = re.sub(r"[^a-z0-9]+", "_", cleaned).strip("_")
+    return normalized or UNATTRIBUTED_KEY
+
+
+def normalize_raw_speaker_key(raw_speaker: Optional[str]) -> Optional[str]:
+    """Normalize heterogeneous SDK speaker identifiers, returning None when attribution is absent."""
     cleaned = (raw_speaker or "").strip()
     if not cleaned:
-        return "speaker_default_1"
-    return re.sub(r"[^a-z0-9]+", "_", cleaned.lower()).strip("_") or "speaker_default_1"
+        return None
+    norm = re.sub(r"[^a-z0-9]+", "_", cleaned.lower()).strip("_")
+    return norm or None
 
 
 def _assign_speaker(
@@ -94,16 +148,31 @@ def _assign_speaker(
     speaker_map: Dict[str, NormalizedSpeakerInfo],
     speakers_ordered: List[NormalizedSpeakerInfo],
 ) -> NormalizedSpeakerInfo:
-    """Map raw speaker label deterministically to consistent 'Speaker N' in first-appearance order."""
+    """Map explicit raw speaker label to consistent 'Speaker N', or 'Unattributed' if absent."""
     key = normalize_raw_speaker_key(raw_speaker)
+    if key is None:
+        if UNATTRIBUTED_KEY in speaker_map:
+            return speaker_map[UNATTRIBUTED_KEY]
+        info = NormalizedSpeakerInfo(
+            canonical_label=UNATTRIBUTED_LABEL,
+            speaker_key=UNATTRIBUTED_KEY,
+            display_name=UNATTRIBUTED_DISPLAY_NAME,
+            color_hex=UNATTRIBUTED_COLOR,
+            raw_keys=[],
+        )
+        speaker_map[UNATTRIBUTED_KEY] = info
+        speakers_ordered.append(info)
+        return info
+
     if key in speaker_map:
         return speaker_map[key]
 
-    idx = len(speakers_ordered) + 1
-    canonical = f"Speaker {idx}"
-    color = SPEAKER_COLOR_PALETTE[(idx - 1) % len(SPEAKER_COLOR_PALETTE)]
+    numbered = sum(1 for spk in speakers_ordered if spk.speaker_key != UNATTRIBUTED_KEY) + 1
+    canonical = f"Speaker {numbered}"
+    color = SPEAKER_COLOR_PALETTE[(numbered - 1) % len(SPEAKER_COLOR_PALETTE)]
     info = NormalizedSpeakerInfo(
         canonical_label=canonical,
+        speaker_key=f"speaker_{numbered}",
         display_name=canonical,
         color_hex=color,
         raw_keys=[raw_speaker or canonical],
@@ -113,32 +182,103 @@ def _assign_speaker(
     return info
 
 
-def _parse_plain_text_lines(text: str) -> List[Dict[str, Any]]:
-    """
-    Parse plain text transcript if explicit 'Speaker X:' markers exist on lines.
+def _parse_json_segments(text: str) -> Optional[List[Dict[str, Any]]]:
+    """Parse JSON segment payloads if text contains structured speaker segments."""
+    cleaned = (text or "").strip()
+    if not (cleaned.startswith("{") or cleaned.startswith("[")):
+        return None
+    try:
+        loaded = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return None
 
-    Never merges non-adjacent speaker turns and never splits/rewrites plain prose artificially.
+    items = loaded.get("segments") if isinstance(loaded, dict) else loaded
+    if not isinstance(items, list):
+        return None
+
+    rows: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        seg_text = str(item.get("text") or item.get("original_text") or "").strip()
+        if not seg_text:
+            continue
+        rows.append(
+            {
+                "speaker": item.get("speaker") or item.get("speaker_label") or item.get("speaker_id"),
+                "start": item.get("start") if item.get("start") is not None else item.get("start_time"),
+                "end": item.get("end") if item.get("end") is not None else item.get("end_time"),
+                "text": seg_text,
+                "language_code": item.get("language_code") or item.get("detected_language"),
+                "confidence": item.get("confidence"),
+            }
+        )
+    return rows or None
+
+
+def parse_plain_text_speaker_turns(text: str) -> tuple[List[Dict[str, Any]], bool]:
     """
+    Parse speaker-labelled turns from Markdown, labeled lines, or JSON text.
+
+    Returns (rows, has_explicit_speaker_labels).
+    Never merges non-adjacent turns and never fabricates speaker labels when none exist.
+    """
+    json_rows = _parse_json_segments(text)
+    if json_rows is not None:
+        has_labels = any(normalize_raw_speaker_key(r.get("speaker")) is not None for r in json_rows)
+        return json_rows, has_labels
+
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     if not lines:
-        return []
+        return [], False
 
     parsed_rows: List[Dict[str, Any]] = []
-    matched_speaker_lines = 0
+    current_header_spk: Optional[str] = None
+    current_header_start: Optional[float] = None
+    current_header_end: Optional[float] = None
+    explicit_matches = 0
+
     for line in lines:
-        match = _SPEAKER_LINE_RE.match(line)
-        if match:
-            matched_speaker_lines += 1
-            start_s, end_s, spk, body = match.groups()
+        inline_match = _INLINE_SPEAKER_RE.match(line)
+        if inline_match:
+            explicit_matches += 1
+            current_header_spk = None
+            pre_s, pre_e, spk, post_s, post_e, body = inline_match.groups()
+            start_val = _parse_timestamp_token(pre_s or post_s)
+            end_val = _parse_timestamp_token(pre_e or post_e)
             parsed_rows.append(
                 {
                     "speaker": spk.strip(),
-                    "start": float(start_s) if start_s is not None else None,
-                    "end": float(end_s) if end_s is not None else None,
+                    "start": start_val,
+                    "end": end_val,
                     "text": body.strip(),
                     "language_code": None,
                 }
             )
+            continue
+
+        header_match = _HEADER_SPEAKER_RE.match(line)
+        if header_match:
+            explicit_matches += 1
+            spk, h_start, h_end = header_match.groups()
+            current_header_spk = spk.strip()
+            current_header_start = _parse_timestamp_token(h_start)
+            current_header_end = _parse_timestamp_token(h_end)
+            continue
+
+        if current_header_spk is not None:
+            parsed_rows.append(
+                {
+                    "speaker": current_header_spk,
+                    "start": current_header_start,
+                    "end": current_header_end,
+                    "text": line,
+                    "language_code": None,
+                }
+            )
+            # Clear timestamps after first line under header; keep speaker for continuation lines until next header.
+            current_header_start = None
+            current_header_end = None
         else:
             parsed_rows.append(
                 {
@@ -150,25 +290,25 @@ def _parse_plain_text_lines(text: str) -> List[Dict[str, Any]]:
                 }
             )
 
-    if matched_speaker_lines >= 1:
-        # Inherit previous speaker only for unprefixed continuation lines inside the same turn.
-        last_spk = "Speaker 1"
+    if explicit_matches >= 1:
+        # Assign previous explicit speaker only to unprefixed continuation lines following a labelled turn.
+        last_spk: Optional[str] = None
         for row in parsed_rows:
             if row["speaker"]:
                 last_spk = row["speaker"]
-            else:
+            elif last_spk:
                 row["speaker"] = last_spk
-        return parsed_rows
+        return parsed_rows, True
 
     return [
         {
-            "speaker": "Speaker 1",
+            "speaker": None,
             "start": None,
             "end": None,
             "text": text.strip(),
             "language_code": None,
         }
-    ]
+    ], False
 
 
 def _fill_missing_segment_languages(
@@ -235,21 +375,22 @@ def parse_diarized_segments(
     """
     Convert raw Gemini audio response into chronologically ordered speakers & turns.
 
-    Preserves exact alternating conversation order (Speaker 1 -> Speaker 2 -> Speaker 1...)
-    and populates honest warnings when diarization fell back or 3+ speakers are detected.
+    Preserves exact alternating conversation order (Speaker 1 -> Speaker 2 -> Speaker 1...),
+    never silently replaces missing speaker labels with Speaker 1, and tracks diarization_status.
     """
     raw_segments = list(extracted.segments or [])
-    used_text_fallback = False
-
-    if not raw_segments:
-        raw_segments = _parse_plain_text_lines(extracted.text)
-        used_text_fallback = len(raw_segments) == 1
+    if raw_segments:
+        has_explicit_speakers = any(
+            normalize_raw_speaker_key(seg.get("speaker")) is not None for seg in raw_segments
+        )
+    else:
+        raw_segments, has_explicit_speakers = parse_plain_text_speaker_turns(extracted.text)
 
     speaker_map: Dict[str, NormalizedSpeakerInfo] = {}
     speakers_ordered: List[NormalizedSpeakerInfo] = []
     parsed_segments: List[ParsedSegmentInfo] = []
 
-    for idx, raw in enumerate(raw_segments, start=1):
+    for raw in raw_segments:
         text_val = str(raw.get("text") or "").strip()
         if not text_val:
             continue
@@ -264,6 +405,7 @@ def parse_diarized_segments(
             ParsedSegmentInfo(
                 sequence_number=len(parsed_segments) + 1,
                 speaker_label=speaker_info.canonical_label,
+                speaker_key=speaker_info.speaker_key,
                 original_text=text_val,
                 start_time=float(start_val) if isinstance(start_val, (int, float)) else None,
                 end_time=float(end_val) if isinstance(end_val, (int, float)) else None,
@@ -274,12 +416,13 @@ def parse_diarized_segments(
         )
 
     if not parsed_segments and (extracted.text or "").strip():
-        speaker_info = _assign_speaker("Speaker 1", speaker_map, speakers_ordered)
+        speaker_info = _assign_speaker(None, speaker_map, speakers_ordered)
         iso_code, lang_name = resolve_language_metadata(extracted.language_code)
         parsed_segments.append(
             ParsedSegmentInfo(
                 sequence_number=1,
                 speaker_label=speaker_info.canonical_label,
+                speaker_key=speaker_info.speaker_key,
                 original_text=extracted.text.strip(),
                 detected_language=iso_code,
                 detected_language_name=lang_name,
@@ -293,26 +436,47 @@ def parse_diarized_segments(
         client_factory=client_factory,
     )
 
+    attributed_speakers = [s for s in speakers_ordered if s.speaker_key != UNATTRIBUTED_KEY]
+    attribution_missing = (not has_explicit_speakers) or (len(attributed_speakers) == 0)
+
+    if attribution_missing:
+        diarization_status = "unattributed"
+    elif len(attributed_speakers) >= 2:
+        diarization_status = "diarized"
+    else:
+        diarization_status = "single_speaker"
+
     warnings: List[str] = []
-    exp_warning = len(speakers_ordered) >= 3
+    exp_warning = len(attributed_speakers) >= 3
     if exp_warning:
         warnings.append(
-            f"Detected {len(speakers_ordered)} speakers. Attribution involving 3 or more speakers "
+            f"Detected {len(attributed_speakers)} speakers. Attribution involving 3 or more speakers "
             "is experimental; review speaker labels and rename or reassign segments if needed."
         )
-    if len(speakers_ordered) > 8:
+    if len(attributed_speakers) > 8:
         warnings.append(
-            "More than 8 speaker turns detected; Gemini speaker separation supports up to 8 speakers reliably."
+            "More than 8 speakers detected; Gemini speaker separation supports up to 8 speakers reliably."
         )
-    if extracted.diarization_fallback_used or (used_text_fallback and len(speakers_ordered) <= 1):
+    if attribution_missing:
         warnings.append(
-            "Native multi-speaker separation metadata was not returned for this recording; "
-            "segments were preserved without fabricating speaker labels."
+            "Speaker labels were not returned by Gemini for this audio recording; transcript was kept "
+            "as unattributed text rather than fabricating a speaker label."
         )
+
+    logger.info(
+        "Parsed conversation turns | cid=%s | status=%s | speakers=%d | segments=%d | attribution_missing=%s",
+        get_correlation_id(),
+        diarization_status,
+        len(speakers_ordered),
+        len(parsed_segments),
+        attribution_missing,
+    )
 
     return DiarizedConversationParseResult(
         speakers=speakers_ordered,
         segments=parsed_segments,
+        diarization_status=diarization_status,
+        speaker_attribution_missing=attribution_missing,
         experimental_speaker_warning=exp_warning,
         warning_message=" ".join(warnings) if warnings else None,
     )

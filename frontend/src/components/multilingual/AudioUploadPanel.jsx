@@ -32,10 +32,13 @@ function formatDuration(sec) {
 }
 
 export default function AudioUploadPanel({
-  selectedFile,
-  onSelectFile,
+  selectedFile = null,
+  onSelectFile = null,
+  selectedFiles = null,
+  onSelectFiles = null,
   isUploading,
   uploadProgress,
+  batchStatusText = '',
   errorMessage,
   onClearError,
   onStartProcessing,
@@ -46,6 +49,17 @@ export default function AudioUploadPanel({
   const [isDragging, setIsDragging] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('');
   const [audioDuration, setAudioDuration] = useState(null);
+
+  const files = selectedFiles != null ? selectedFiles : selectedFile ? [selectedFile] : [];
+  const primaryFile = files.length === 1 ? files[0] : null;
+
+  const commitFiles = (nextFiles) => {
+    if (onSelectFiles) {
+      onSelectFiles(nextFiles);
+    } else if (onSelectFile) {
+      onSelectFile(nextFiles[0] || null);
+    }
+  };
 
   const {
     isSupported: micSupported,
@@ -64,43 +78,63 @@ export default function AudioUploadPanel({
   } = useAudioRecorder();
 
   useEffect(() => {
-    if (inputMode !== 'upload' || !selectedFile || typeof URL.createObjectURL !== 'function') {
+    if (inputMode !== 'upload' || !primaryFile || typeof URL.createObjectURL !== 'function') {
       setPreviewUrl('');
       setAudioDuration(null);
       return undefined;
     }
-    const url = URL.createObjectURL(selectedFile);
+    const url = URL.createObjectURL(primaryFile);
     setPreviewUrl(url);
     return () => {
       if (typeof URL.revokeObjectURL === 'function') {
         URL.revokeObjectURL(url);
       }
     };
-  }, [inputMode, selectedFile]);
+  }, [inputMode, primaryFile]);
 
-  const validateFile = (file) => {
+  const validateAndAcceptFiles = (rawList) => {
     onClearError('');
-    if (!file) return;
+    const candidates = Array.from(rawList || []).filter(Boolean);
+    if (!candidates.length) return;
 
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    if (!ALLOWED_EXTENSIONS.includes(ext)) {
-      onSelectFile(null);
-      onClearError(
-        `Unsupported format '.${ext || 'unknown'}'. Upload MP3, WAV, M4A, FLAC, OGG, or WebM.`
-      );
+    const valid = [];
+    const errors = [];
+    for (const file of candidates) {
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      if (!ALLOWED_EXTENSIONS.includes(ext)) {
+        errors.push(
+          `${file.name}: Unsupported format '.${ext || 'unknown'}'. Upload MP3, WAV, M4A, FLAC, OGG, or WebM.`
+        );
+        continue;
+      }
+      if (file.size === 0) {
+        errors.push(`${file.name}: Selected audio file is empty (0 bytes).`);
+        continue;
+      }
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        errors.push(`${file.name}: Audio file exceeds the 25 MB limit.`);
+        continue;
+      }
+      valid.push(file);
+    }
+
+    if (errors.length > 0 && valid.length === 0) {
+      commitFiles([]);
+      onClearError(errors[0]);
       return;
     }
-    if (file.size === 0) {
-      onSelectFile(null);
-      onClearError('Selected audio file is empty (0 bytes).');
-      return;
+
+    if (errors.length > 0) {
+      onClearError(errors.join(' '));
     }
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      onSelectFile(null);
-      onClearError('Audio file exceeds the 25 MB limit.');
-      return;
+
+    if (onSelectFiles) {
+      const existingKeys = new Set(files.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
+      const dedupedNew = valid.filter((f) => !existingKeys.has(`${f.name}:${f.size}:${f.lastModified}`));
+      commitFiles(files.length > 0 && valid.length > 0 ? [...files, ...dedupedNew] : valid);
+    } else {
+      commitFiles([valid[0]]);
     }
-    onSelectFile(file);
   };
 
   const handleUseRecordedClip = () => {
@@ -109,19 +143,28 @@ export default function AudioUploadPanel({
       type: recordedBlob.type || 'audio/webm',
     });
     onClearError('');
-    onSelectFile(clipFile);
+    commitFiles([clipFile]);
+  };
+
+  const handleRemoveIndex = (index) => {
+    const next = files.filter((_, i) => i !== index);
+    commitFiles(next);
+    if (next.length === 0) {
+      setAudioDuration(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
   };
 
   const handleClear = () => {
-    onSelectFile(null);
+    commitFiles([]);
     onClearError('');
     setAudioDuration(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
   };
-
-  const activeFile = selectedFile;
 
   return (
     <form className="card mva-card" onSubmit={onStartProcessing} aria-label="Multi-speaker audio upload">
@@ -157,7 +200,7 @@ export default function AudioUploadPanel({
 
       {inputMode === 'upload' ? (
         <div
-          className={`dropzone ${isDragging ? 'dragging' : ''} ${activeFile ? 'has-file' : ''}`}
+          className={`dropzone ${isDragging ? 'dragging' : ''} ${files.length > 0 ? 'has-file' : ''}`}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
@@ -166,7 +209,7 @@ export default function AudioUploadPanel({
           onDrop={(e) => {
             e.preventDefault();
             setIsDragging(false);
-            validateFile(e.dataTransfer.files?.[0]);
+            validateAndAcceptFiles(e.dataTransfer.files);
           }}
           onClick={() => fileInputRef.current?.click()}
           role="button"
@@ -182,23 +225,30 @@ export default function AudioUploadPanel({
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept=".mp3,.wav,.m4a,.flac,.ogg,.webm,audio/*"
             className="visually-hidden"
-            onChange={(e) => validateFile(e.target.files?.[0])}
+            onChange={(e) => validateAndAcceptFiles(e.target.files)}
           />
           <div className="dropzone-icon" aria-hidden="true">
             <UploadCloud size={26} />
           </div>
-          <h3>{activeFile ? activeFile.name : 'Drag & drop multi-speaker audio here'}</h3>
+          <h3>
+            {files.length > 1
+              ? `${files.length} audio recordings queued (each processed separately)`
+              : primaryFile
+                ? primaryFile.name
+                : 'Drag & drop one or more multi-speaker audio files'}
+          </h3>
           <p>
-            {activeFile
-              ? `${formatBytes(activeFile.size)}${
+            {primaryFile
+              ? `${formatBytes(primaryFile.size)}${
                   audioDuration != null ? ` • Duration: ${formatDuration(audioDuration)}` : ''
                 }`
-              : 'MP3, WAV, M4A, FLAC, OGG, or WebM • Max 25 MB • Up to 15 min with diarization'}
+              : 'MP3, WAV, M4A, FLAC, OGG, or WebM • Max 25 MB • Up to 15 min with diarization • Each file creates an isolated conversation'}
           </p>
           <span className="btn btn-secondary btn-sm">
-            {activeFile ? 'Replace File' : 'Browse Files'}
+            {files.length > 0 ? 'Add / Replace Audio Files' : 'Browse Files'}
           </span>
         </div>
       ) : (
@@ -280,12 +330,34 @@ export default function AudioUploadPanel({
         </div>
       )}
 
-      {activeFile && previewUrl && inputMode === 'upload' && (
+      {files.length > 1 && inputMode === 'upload' && (
+        <div className="mva-batch-list" aria-label="Queued audio recordings">
+          {files.map((file, idx) => (
+            <div key={`${file.name}-${file.size}-${idx}`} className="mva-batch-item">
+              <div className="audio-preview-file">
+                <FileAudio size={15} className="accent-icon" />
+                <span>{file.name}</span>
+                <span className="mva-batch-meta">{formatBytes(file.size)}</span>
+              </div>
+              <button
+                type="button"
+                className="btn-icon-danger"
+                onClick={() => handleRemoveIndex(idx)}
+                aria-label={`Remove ${file.name}`}
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {primaryFile && previewUrl && inputMode === 'upload' && (
         <div className="audio-preview-box">
           <div className="audio-preview-header">
             <div className="audio-preview-file">
               <FileAudio size={16} className="accent-icon" />
-              <span>{activeFile.name}</span>
+              <span>{primaryFile.name}</span>
             </div>
             <button
               type="button"
@@ -314,9 +386,10 @@ export default function AudioUploadPanel({
         <div className="progress-panel" role="status" aria-live="polite">
           <div className="progress-labels">
             <span>
-              {uploadProgress < 100
-                ? `Uploading audio (${uploadProgress}%)...`
-                : 'Submitting conversation job...'}
+              {batchStatusText ||
+                (uploadProgress < 100
+                  ? `Uploading audio (${uploadProgress}%)...`
+                  : 'Submitting conversation job...')}
             </span>
             <span>{uploadProgress}%</span>
           </div>
@@ -334,17 +407,19 @@ export default function AudioUploadPanel({
       <button
         type="submit"
         className="btn btn-primary btn-full"
-        disabled={isUploading || !activeFile}
+        disabled={isUploading || files.length === 0}
       >
         {isUploading ? (
           <>
             <Loader2 size={17} className="spin" />
-            Uploading Conversation...
+            {batchStatusText || 'Uploading Conversation...'}
           </>
         ) : (
           <>
             <Sparkles size={17} />
-            Start Multi-Speaker Processing
+            {files.length > 1
+              ? `Start Processing (${files.length} Files)`
+              : 'Start Multi-Speaker Processing'}
           </>
         )}
       </button>

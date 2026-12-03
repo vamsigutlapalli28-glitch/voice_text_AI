@@ -26,6 +26,8 @@ vi.mock('../services/api.js', async () => {
     updateConversationSegmentLanguage: vi.fn(),
     translateConversationSegment: vi.fn(),
     translateMultilingualConversation: vi.fn(),
+    romanizeConversationSegment: vi.fn(),
+    romanizeMultilingualConversation: vi.fn(),
     exportMultilingualConversation: vi.fn().mockResolvedValue(undefined),
     deleteMultilingualConversation: vi.fn().mockResolvedValue({ message: 'Deleted' }),
     retryMultilingualConversation: vi.fn(),
@@ -107,6 +109,7 @@ function buildSampleConversation({ speaker1Name = 'Speaker 1', seg1Text = 'న�
         detected_language: 'te',
         detected_language_name: 'Telugu',
         original_text: seg1Text,
+        romanized_text: 'Nenu bagunnanu.',
         confidence: null,
         translations: [
           {
@@ -293,6 +296,156 @@ describe('Multilingual Voice Assistant Dashboard', () => {
 
       fireEvent.click(screen.getByRole('button', { name: /Export TXT/i }));
       await waitFor(() => expect(apiService.exportMultilingualConversation).toHaveBeenCalledWith(42, 'txt', 'Telugu Hindi English Sync'));
+    } finally {
+      cleanup();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('supports Original/Romanized/Translation/Show All Three speaker views, Romanization actions, multi-file batch upload, and unattributed banner', async () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-batch');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const conv1 = buildSampleConversation();
+      const conv2 = {
+        ...buildSampleConversation(),
+        id: 99,
+        title: 'Unattributed Clip',
+        source_filename: 'clip2.wav',
+        speaker_count: 0,
+        diarization_status: 'unattributed',
+        speaker_attribution_missing: true,
+        experimental_speaker_warning: false,
+        warning_message: null,
+        speakers: [
+          {
+            id: 77,
+            conversation_id: 99,
+            speaker_key: 'unattributed',
+            speaker_label: 'Unattributed',
+            display_name: 'Unattributed',
+            color_hex: '#64748b',
+            preferred_language: null,
+            segment_count: 1,
+            total_duration_seconds: null,
+            detected_languages: ['hi'],
+            created_at: '2026-12-03T10:05:00Z',
+          },
+        ],
+        segments: [
+          {
+            id: 500,
+            conversation_id: 99,
+            speaker_id: 77,
+            speaker_key: 'unattributed',
+            speaker_label: 'Unattributed',
+            speaker_display_name: 'Unattributed',
+            speaker_color: '#64748b',
+            sequence_number: 1,
+            start_time: null,
+            end_time: null,
+            detected_language: 'hi',
+            detected_language_name: 'Hindi',
+            original_text: 'नमस्ते दुनिया।',
+            romanized_text: null,
+            confidence: null,
+            translations: [],
+            created_at: '2026-12-03T10:05:00Z',
+            updated_at: '2026-12-03T10:05:00Z',
+          },
+        ],
+      };
+
+      const romanizedConv1 = {
+        ...conv1,
+        segments: conv1.segments.map((s) =>
+          s.id === 101 ? { ...s, romanized_text: 'Main theek hoon.' } : s
+        ),
+      };
+
+      apiService.createMultilingualConversation
+        .mockResolvedValueOnce(conv1)
+        .mockResolvedValueOnce(conv2);
+      apiService.romanizeMultilingualConversation.mockResolvedValueOnce(romanizedConv1);
+      apiService.romanizeConversationSegment.mockResolvedValueOnce({
+        ...conv1.segments[1],
+        romanized_text: 'Main theek hoon.',
+      });
+      apiService.fetchMultilingualConversationDetail.mockResolvedValue(romanizedConv1);
+
+      render(
+        <MemoryRouter initialEntries={['/assistant']}>
+          <AuthProvider>
+            <MultilingualVoiceAssistantPage />
+          </AuthProvider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText(/Total Recordings/i)).toBeInTheDocument();
+
+      // Upload two files at once and process them as isolated conversations
+      const fileInput = document.querySelector('input[type="file"]');
+      expect(fileInput).toHaveAttribute('multiple');
+      const file1 = new File(['RIFF1'], 'meeting1.wav', { type: 'audio/wav' });
+      const file2 = new File(['RIFF2'], 'clip2.wav', { type: 'audio/wav' });
+      fireEvent.change(fileInput, { target: { files: [file1, file2] } });
+
+      expect(screen.getByText(/2 audio recordings queued/i)).toBeInTheDocument();
+
+      apiService.fetchMultilingualConversations.mockResolvedValueOnce({
+        total: 2,
+        stats: { total_recordings: 2, processed_conversations: 2, total_speakers_detected: 3 },
+        items: [conv2, conv1],
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Start Processing \(2 Files\)/i }));
+
+      await waitFor(() => expect(apiService.createMultilingualConversation).toHaveBeenCalledTimes(2));
+
+      // Active conversation finishes on conv2 (Unattributed) and displays Unattributed banner without faking Speaker 1
+      expect(await screen.findByText(/Speaker attribution was missing from this model response/i)).toBeInTheDocument();
+      expect(screen.getByText('नमस्ते दुनिया।')).toBeInTheDocument();
+
+      // Switch to conv1 via history Open button and verify Original Script / Romanized Script / English Translation / Show All Three tabs
+      apiService.fetchMultilingualConversationDetail.mockResolvedValueOnce(conv1);
+      const openButtons = screen.getAllByRole('button', { name: /^Open$/i });
+      fireEvent.click(openButtons[1]);
+
+      expect(await screen.findByText('నేను బాగున్నాను.')).toBeInTheDocument();
+
+      // View mode: Romanized Script preserves speaker labels while hiding original/translation boxes
+      fireEvent.click(screen.getByRole('tab', { name: 'Romanized Script' }));
+      expect(screen.getByText('Nenu bagunnanu.')).toBeInTheDocument();
+      expect(screen.queryByText('నేను బాగున్నాను.')).not.toBeInTheDocument();
+      expect(screen.getAllByText(/#1 Speaker 1/).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText(/#2 Speaker 2/).length).toBeGreaterThanOrEqual(2);
+
+      // Bulk Romanize All Segments updates segments cleanly
+      fireEvent.click(screen.getByRole('button', { name: /Romanize All Segments/i }));
+      await waitFor(() =>
+        expect(apiService.romanizeMultilingualConversation).toHaveBeenCalledWith(42, { force: true })
+      );
+      expect(await screen.findByText('Main theek hoon.')).toBeInTheDocument();
+
+      // View mode: Original Script only
+      fireEvent.click(screen.getByRole('tab', { name: 'Original Script' }));
+      expect(screen.getByText('నేను బాగున్నాను.')).toBeInTheDocument();
+      expect(screen.queryByText('Main theek hoon.')).not.toBeInTheDocument();
+
+      // View mode: English Translation only
+      fireEvent.click(screen.getByRole('tab', { name: 'English Translation' }));
+      expect(screen.getByText('I am fine.')).toBeInTheDocument();
+      expect(screen.queryByText('నేను బాగున్నాను.')).not.toBeInTheDocument();
+
+      // View mode: Show All Three shows all three per speaker card
+      fireEvent.click(screen.getByRole('tab', { name: 'Show All Three' }));
+      expect(screen.getByText('నేను బాగున్నాను.')).toBeInTheDocument();
+      expect(screen.getByText('Main theek hoon.')).toBeInTheDocument();
+      expect(screen.getByText('I am fine.')).toBeInTheDocument();
     } finally {
       cleanup();
       URL.createObjectURL = origCreateObjectURL;

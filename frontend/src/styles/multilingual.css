@@ -281,6 +281,43 @@
   gap: 14px;
 }
 
+.mva-segment-columns.cols-1 {
+  grid-template-columns: 1fr;
+}
+
+.mva-segment-columns.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.mva-view-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mva-batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mva-batch-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-subtle);
+}
+
+.mva-batch-meta {
+  font-size: 0.78rem;
+  color: var(--color-slate-400);
+}
+
 .mva-speech-box {
   padding: 12px 14px;
   border-radius: var(--radius-sm);
@@ -356,6 +393,9 @@
   }
   .mva-stages-list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mva-segment-columns.cols-3 {
+    grid-template-columns: 1fr;
   }
 }
 

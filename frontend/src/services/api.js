@@ -343,6 +343,22 @@ export async function translateConversationSegment(segmentId, targetLanguage = '
   return response.data;
 }
 
+export async function romanizeMultilingualConversation(conversationId, { force = false } = {}) {
+  const response = await apiClient.post(
+    `/api/multilingual/conversations/${conversationId}/romanize`,
+    { force }
+  );
+  return response.data;
+}
+
+export async function romanizeConversationSegment(segmentId, language = null) {
+  const response = await apiClient.post(
+    `/api/multilingual/segments/${segmentId}/romanize`,
+    language ? { language } : {}
+  );
+  return response.data;
+}
+
 export async function exportMultilingualConversation(conversationId, format = 'txt', title = 'conversation') {
   const response = await apiClient.get(`/api/multilingual/conversations/${conversationId}/export`, {
     params: { format },

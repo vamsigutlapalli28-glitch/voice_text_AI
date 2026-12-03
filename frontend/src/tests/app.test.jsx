@@ -304,4 +304,35 @@ describe('VoiceText AI Frontend', () => {
       URL.revokeObjectURL = origRevokeObjectURL;
     }
   });
+
+  it('renders speaker-labelled dialogue without duplicating "Speaker" prefix', () => {
+    render(
+      <TranscriptionResultCard
+        result={{
+          filename: 'dialogue.wav',
+          transcript_text: '**Speaker 1**\nHello\n\n**Speaker 2**\nHi',
+          detected_language: 'en',
+          detected_language_name: 'English',
+          language_source: 'auto-detected',
+          selected_model: 'gemini-3.5-transcribe',
+          transcription_mode: 'online_batch',
+          audio_duration_seconds: 4.0,
+          supports_diarization: true,
+          segments: [
+            { id: 1, speaker: 'Speaker 1', start: 0.0, end: 1.5, text: 'Hello, how are you?' },
+            { id: 2, speaker: 'spk_2', start: 1.6, end: 3.5, text: 'I am fine, thank you!' },
+          ],
+          disclaimer: 'Accuracy varies.',
+        }}
+      />
+    );
+
+    expect(screen.getByText('Speaker 1')).toBeInTheDocument();
+    expect(screen.getByText('Speaker 2')).toBeInTheDocument();
+    expect(screen.queryByText(/Speaker Speaker 1/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Speaker spk_2/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Hello, how are you?')).toBeInTheDocument();
+    expect(screen.getByText('I am fine, thank you!')).toBeInTheDocument();
+    cleanup();
+  });
 });

@@ -430,7 +430,7 @@ def extract_transcription_output(response: Any) -> ExtractedAudioResult:
             if isinstance(part_text, str) and part_text.strip():
                 text_parts.append(part_text.strip())
 
-    combined_text = " ".join(text_parts).strip()
+    combined_text = "\n".join(text_parts).strip()
     if not combined_text:
         raw_top_text = getattr(response, "text", None)
         if isinstance(raw_top_text, str):
@@ -441,6 +441,88 @@ def extract_transcription_output(response: Any) -> ExtractedAudioResult:
         language_code=detected_lang,
         segments=segments,
         usage=_extract_usage_metadata(response),
+    )
+
+
+def _validate_gemini_response(
+    response: Any,
+    *,
+    operation: str,
+    model: str,
+    correlation_id: str,
+) -> None:
+    """Validate response object, block feedback, candidates, and finish_reason safely."""
+    if response is None:
+        logger.error("Gemini returned None response | cid=%s | op=%s | model=%s", correlation_id, operation, model)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Online Gemini AI returned an empty response object.",
+        )
+
+    prompt_feedback = getattr(response, "prompt_feedback", None)
+    block_reason = getattr(prompt_feedback, "block_reason", None) if prompt_feedback else None
+    if block_reason:
+        logger.warning(
+            "Gemini prompt blocked | cid=%s | op=%s | model=%s | reason=%s",
+            correlation_id,
+            operation,
+            model,
+            block_reason,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Gemini blocked this request ({block_reason}). Please verify the audio content.",
+        )
+
+    candidates = getattr(response, "candidates", None)
+    top_text = getattr(response, "text", None)
+    if candidates is not None and len(candidates) == 0 and not (isinstance(top_text, str) and top_text.strip()):
+        logger.warning(
+            "Gemini returned zero candidates | cid=%s | op=%s | model=%s",
+            correlation_id,
+            operation,
+            model,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Gemini returned zero candidates for this audio recording.",
+        )
+
+    finish_reason = None
+    part_count = 0
+    tx_part_count = 0
+    if candidates:
+        first = candidates[0]
+        finish_reason = getattr(first, "finish_reason", None)
+        content = getattr(first, "content", None)
+        parts = getattr(content, "parts", None) or []
+        part_count = len(parts)
+        tx_part_count = sum(1 for p in parts if getattr(p, "audio_transcription", None) is not None)
+        reason_str = str(finish_reason or "").upper()
+        if part_count == 0 and any(
+            bad in reason_str for bad in ("SAFETY", "RECITATION", "PROHIBITED", "BLOCKLIST", "SPII", "MALFORMED")
+        ):
+            logger.warning(
+                "Gemini candidate blocked | cid=%s | op=%s | model=%s | finish_reason=%s",
+                correlation_id,
+                operation,
+                model,
+                finish_reason,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Gemini could not transcribe this audio (finish_reason={finish_reason}).",
+            )
+
+    logger.info(
+        "Gemini response diagnostics | cid=%s | op=%s | model=%s | candidates=%s | parts=%d | tx_parts=%d | finish=%s",
+        correlation_id,
+        operation,
+        model,
+        len(candidates) if candidates is not None else "n/a",
+        part_count,
+        tx_part_count,
+        finish_reason or "unknown",
     )
 
 
@@ -576,6 +658,7 @@ def generate_gemini_text(
         model=model,
         correlation_id=cid,
     )
+    _validate_gemini_response(response, operation=operation, model=model, correlation_id=cid)
 
     text = _extract_response_text(response)
     if not text:
@@ -617,6 +700,7 @@ def generate_gemini_json(
         model=model,
         correlation_id=cid,
     )
+    _validate_gemini_response(response, operation=operation, model=model, correlation_id=cid)
 
     raw_text = _extract_response_text(response)
     return _parse_json_payload(raw_text, operation, cid)
@@ -687,6 +771,7 @@ def generate_gemini_audio_transcription(
     finally:
         _cleanup_remote_file(client, uploaded_file, cid)
 
+    _validate_gemini_response(response, operation=operation, model=model, correlation_id=cid)
     extracted = extract_transcription_output(response)
     if not extracted.text:
         raise HTTPException(
@@ -818,31 +903,20 @@ def generate_gemini_diarized_audio(
                 correlation_id=cid,
             )
         except HTTPException as exc:
-            if exc.status_code == status.HTTP_400_BAD_REQUEST:
-                logger.warning(
-                    "Diarization config rejected by model endpoint; retrying plain audio-only | cid=%s | model=%s",
-                    cid,
-                    model,
-                )
-                fallback_used = True
-                response = _call_with_retry(
-                    lambda: client.models.generate_content(
-                        model=model,
-                        contents=[audio_part],
-                    ),
-                    settings=settings,
-                    operation=f"{operation}.plain_audio_fallback",
-                    model=model,
-                    correlation_id=cid,
-                )
-            else:
-                raise
+            logger.error(
+                "Gemini diarized transcription failed | cid=%s | model=%s | status=%s",
+                cid,
+                model,
+                exc.status_code,
+            )
+            raise
     finally:
         _cleanup_remote_file(client, uploaded_file, cid)
 
+    _validate_gemini_response(response, operation=operation, model=model, correlation_id=cid)
     extracted = extract_transcription_output(response)
     extracted.diarization_fallback_used = fallback_used
-    if not extracted.text:
+    if not extracted.text and not extracted.segments:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="No speech could be transcribed from this audio recording (empty transcription).",
