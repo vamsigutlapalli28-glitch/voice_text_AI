@@ -75,7 +75,7 @@ git push -u origin main
 1. Open the Render Dashboard and select **New -> Blueprint** (uses `render.yaml`), OR create a **PostgreSQL** database + **Web Service** (`Root Directory: backend`):
    - **Python Version**: `3.12.11` (enforced via `.python-version` and `PYTHON_VERSION=3.12.11`)
    - **Build Command**:
-     `pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-voice.txt && python verify_voice_deps.py`
+     `pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-voice.txt && python verify_voice_deps.py --prefetch-model`
    - **Start Command**: `alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`
    - **Health Check Path**: `/api/health` (and deep component diagnostics at `/api/health/readiness`)
    - **Instance Sizing**: Standard Plan (minimum **2 GB RAM**) recommended when SpeechBrain ECAPA-TDNN + CPU PyTorch inference is enabled.
@@ -98,15 +98,16 @@ git push -u origin main
    - `VOICE_UNCERTAIN_THRESHOLD=0.56`
    - `CORS_ORIGINS=https://voice-text-ai-smym.onrender.com`
 
-### Step 3: Deploy Frontend on Vercel
+### Step 3: Deploy Frontend on Render Static Site (or Vercel)
 
-1. Import the GitHub repository in Vercel with **Root Directory** set to `frontend`.
-2. Vercel automatically uses `frontend/vercel.json` for SPA route rewrites and security headers.
-3. Set Vercel environment variable:
-   - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
-4. Deploy and verify:
-   - `GET https://<your-render-service>.onrender.com/api/health` returns `200` (`online_only: true`, `gemini_configured: true`).
-   - Open `https://<your-vercel-app>.vercel.app`, register an account, upload an audio file, test live microphone capture, Romanized Indian transliteration, translation, history, and TXT/PDF/DOCX exports.
+1. Import the GitHub repository on Render as a **Static Site** (`Root Directory: frontend`, `Build Command: npm install && npm run build`, `Publish Directory: dist`) or use `render.yaml`.
+2. Add a Render **Redirects/Rewrites** rule so client-side React routes work directly on refresh:
+   - Source: `/*`, Destination: `/index.html`, Action: `Rewrite`.
+3. Set Frontend environment variable:
+   - `VITE_API_BASE_URL=https://voice-text-ai-dh6i.onrender.com` (also preconfigured in `frontend/.env.production`).
+4. Verify after deploy:
+   - `GET https://voice-text-ai-dh6i.onrender.com/api/health` and `/api/health/readiness` return `200` (`voice_model_cache_ready: true`, `voice_identification_ready: true`).
+   - Open `https://voice-text-ai-smym.onrender.com/consultations` directly (returns `200`, not `404`), sign in, enroll 10–15s doctor speech, and run consultation workflows.
 
 ---
 

@@ -1,8 +1,10 @@
-"""Build-time verification (and optional VoxCeleb model pre-fetch) for Render."""
+"""Build-time verification (and VoxCeleb model pre-fetch) for Render."""
 
-import os
 from pathlib import Path
 import sys
+
+from config import get_settings
+from services.voice_embedding_service import SpeechBrainEcapaExtractor
 
 
 def verify_voice_runtime() -> int:
@@ -40,18 +42,34 @@ def verify_voice_runtime() -> int:
     )
 
     if prefetch:
-        source = os.environ.get("SPEECHBRAIN_MODEL_SOURCE", "speechbrain/spkrec-ecapa-voxceleb").strip()
-        if source == "speechbrain/spkrec-ecapa-tdnn":
-            source = "speechbrain/spkrec-ecapa-voxceleb"
-        savedir = Path(os.environ.get("SPEECHBRAIN_SAVEDIR", "pretrained_models/spkrec-ecapa-voxceleb"))
+        settings = get_settings()
+        source = settings.effective_speechbrain_model_source
+        backend_dir = Path(__file__).resolve().parent
+        raw = Path(settings.speechbrain_savedir)
+        savedir = raw if raw.is_absolute() else (backend_dir / raw).resolve()
         savedir.mkdir(parents=True, exist_ok=True)
-        print(f"Pre-fetching SpeechBrain model '{source}' into '{savedir}'...")
+
+        print(f"Pre-fetching SpeechBrain model '{source}' into '{savedir}' (physical copy)...")
+        try:
+            from speechbrain.utils.fetching import LocalStrategy
+
+            kwargs = {"local_strategy": LocalStrategy.COPY}
+        except Exception:  # noqa: BLE001
+            kwargs = {}
+
         EncoderClassifier.from_hparams(
             source=source,
             savedir=str(savedir),
             run_opts={"device": "cpu"},
+            **kwargs,
         )
-        print("SpeechBrain VoxCeleb weights cached successfully.")
+        if not SpeechBrainEcapaExtractor._is_cache_complete(savedir):
+            print(
+                f"ERROR: SpeechBrain prefetch finished but required files are incomplete/unreadable in '{savedir}'.",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"SpeechBrain VoxCeleb weights cached cleanly in '{savedir}'.")
 
     return 0
 

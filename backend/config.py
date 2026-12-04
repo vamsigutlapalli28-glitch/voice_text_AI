@@ -31,7 +31,7 @@ class Settings(BaseSettings):
 
     # SpeechBrain Speaker Verification (Doctor Voice ID)
     speechbrain_model_source: str = "speechbrain/spkrec-ecapa-voxceleb"
-    speechbrain_savedir: str = "../pretrained_models/spkrec-ecapa-voxceleb"
+    speechbrain_savedir: str = "pretrained_models/spkrec-ecapa-voxceleb"
     voice_enrollment_min_seconds: float = Field(default=10.0, ge=3.0, le=30.0)
     voice_enrollment_max_seconds: float = Field(default=15.0, ge=5.0, le=60.0)
     voice_match_threshold: float = Field(default=0.68, ge=0.2, le=0.99)

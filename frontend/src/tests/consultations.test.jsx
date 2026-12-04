@@ -6,6 +6,7 @@ import ConsultationsPage from '../pages/ConsultationsPage.jsx';
 import PatientPortalPage from '../pages/PatientPortalPage.jsx';
 import SettingsPage from '../pages/SettingsPage.jsx';
 import * as apiService from '../services/api.js';
+import { downsampleFloat32, encodePcmToWavBlob } from '../utils/wavRecorder.js';
 
 vi.mock('../services/api.js', async () => {
   const actual = await vi.importActual('../services/api.js');
@@ -295,5 +296,29 @@ describe('Doctor-Patient Consultation & Voice Profile UI', () => {
     ).toMatch(/Unable to connect to the server/i);
 
     expect(apiService.resolveApiBaseUrl()).toMatch(/^http:\/\/localhost:8000$|^https:\/\/voice-text-ai-dh6i\.onrender\.com$/);
+  });
+
+  it('encodes 16kHz 16-bit mono PCM WAV blobs properly for voice enrollment', async () => {
+    const raw48k = new Float32Array(48000).fill(0.25);
+    const down16k = downsampleFloat32(raw48k, 48000, 16000);
+    expect(down16k.length).toBe(16000);
+
+    const wavBlob = encodePcmToWavBlob(down16k, 16000);
+    expect(wavBlob.type).toBe('audio/wav');
+    expect(wavBlob.size).toBe(44 + 16000 * 2);
+
+    const ab = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsArrayBuffer(wavBlob);
+    });
+    const bytes = new Uint8Array(ab);
+    expect(String.fromCharCode(...bytes.slice(0, 4))).toBe('RIFF');
+    expect(String.fromCharCode(...bytes.slice(8, 12))).toBe('WAVE');
+    const view = new DataView(bytes.buffer);
+    expect(view.getUint16(22, true)).toBe(1); // mono
+    expect(view.getUint32(24, true)).toBe(16000); // 16kHz
+    expect(view.getUint16(34, true)).toBe(16); // 16-bit PCM
   });
 });

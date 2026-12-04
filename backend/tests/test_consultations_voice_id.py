@@ -812,4 +812,39 @@ def test_cors_preflight_401_and_authenticated_voice_and_consultation_routes(tmp_
         app.dependency_overrides.clear()
 
 
+def test_voice_cache_diagnostics_and_corrupted_clipped_audio_validation(tmp_path: Path) -> None:
+    """Verify _is_cache_complete rejects incomplete dirs and audio preprocessing catches corrupt/clipped/long audio."""
+    from services.voice_embedding_service import (
+        AudioQualityError,
+        SpeechBrainEcapaExtractor,
+        decode_audio_bytes_to_pcm,
+        validate_enrollment_audio,
+    )
+    import pytest
+
+    incomplete_dir = tmp_path / "incomplete_cache"
+    incomplete_dir.mkdir()
+    (incomplete_dir / "hyperparams.yaml").write_text("n_mels: 80\n", encoding="utf-8")
+    assert SpeechBrainEcapaExtractor._is_cache_complete(incomplete_dir) is False
+
+    (incomplete_dir / "embedding_model.ckpt").write_bytes(b"weights")
+    assert SpeechBrainEcapaExtractor._is_cache_complete(incomplete_dir) is True
+
+    settings = Settings(_env_file=None)
+    # Corrupted bytes raise AudioQualityError cleanly
+    with pytest.raises(AudioQualityError):
+        decode_audio_bytes_to_pcm(b"NOT_A_WAV_FILE", "wav")
+
+    # Exceeding 15s enrollment ceiling raises AudioQualityError cleanly
+    long_wav = decode_audio_bytes_to_pcm(_make_speech_like_wav(16.2, freq_hz=220.0), "wav")
+    with pytest.raises(AudioQualityError, match="exceeds"):
+        validate_enrollment_audio(long_wav, settings)
+
+    # Heavily clipped square-like audio raises AudioQualityError cleanly
+    clipped_wav = decode_audio_bytes_to_pcm(_make_speech_like_wav(11.0, amplitude=2.0), "wav")
+    with pytest.raises(AudioQualityError, match="distorted or clipped"):
+        validate_enrollment_audio(clipped_wav, settings)
+
+
+
 

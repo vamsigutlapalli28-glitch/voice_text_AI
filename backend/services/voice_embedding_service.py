@@ -443,15 +443,27 @@ class SpeechBrainEcapaExtractor:
         self.savedir = self._resolve_savedir(settings)
 
     @staticmethod
-    def _resolve_savedir(settings: Settings) -> Path:
-        backend_dir = Path(__file__).resolve().parent.parent
-        local_repo_weights = (backend_dir.parent / "pretrained_models" / "spkrec-ecapa-voxceleb").resolve()
-        if (local_repo_weights / "hyperparams.yaml").exists():
-            return local_repo_weights
+    def _is_cache_complete(savedir: Path) -> bool:
+        """Return True when real readable model config and weights exist (not broken symlinks)."""
+        return (savedir / "hyperparams.yaml").is_file() and (
+            (savedir / "embedding_model.ckpt").is_file() or any(p.is_file() for p in savedir.glob("*.ckpt"))
+        )
 
+    @classmethod
+    def _resolve_savedir(cls, settings: Settings) -> Path:
+        backend_dir = Path(__file__).resolve().parent.parent
         raw = Path(settings.speechbrain_savedir)
-        candidate = raw if raw.is_absolute() else (backend_dir / raw).resolve()
-        return candidate
+        configured = raw if raw.is_absolute() else (backend_dir / raw).resolve()
+
+        candidates = [
+            configured,
+            (backend_dir / "pretrained_models" / "spkrec-ecapa-voxceleb").resolve(),
+            (backend_dir.parent / "pretrained_models" / "spkrec-ecapa-voxceleb").resolve(),
+        ]
+        for candidate in candidates:
+            if cls._is_cache_complete(candidate):
+                return candidate
+        return configured
 
     @staticmethod
     def is_torch_available() -> bool:
@@ -479,7 +491,7 @@ class SpeechBrainEcapaExtractor:
         sb_ok = cls.is_speechbrain_available()
         model_source = settings.effective_speechbrain_model_source
         savedir = cls._resolve_savedir(settings)
-        cache_ready = savedir.exists() and (any(savedir.glob("*.ckpt")) or (savedir / "hyperparams.yaml").exists())
+        cache_ready = cls._is_cache_complete(savedir)
         loaded = cls._cached_classifier is not None and cls._cached_source == model_source
         return {
             "pytorch_available": torch_ok,
@@ -535,11 +547,23 @@ class SpeechBrainEcapaExtractor:
                 pass
 
             try:
-                self.savedir.mkdir(parents=True, exist_ok=True)
+                try:
+                    from speechbrain.utils.fetching import LocalStrategy
+                    from_hparams_kwargs: Dict[str, Any] = {"local_strategy": LocalStrategy.COPY}
+                except Exception:  # noqa: BLE001
+                    from_hparams_kwargs = {}
+
+                try:
+                    self.savedir.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    self.savedir = Path(tempfile.gettempdir()) / "voicetext_speechbrain_cache"
+                    self.savedir.mkdir(parents=True, exist_ok=True)
+
                 classifier = EncoderClassifier.from_hparams(
                     source=self.model_name,
                     savedir=str(self.savedir),
                     run_opts={"device": "cpu"},
+                    **from_hparams_kwargs,
                 )
                 classifier.eval()
                 gc.collect()

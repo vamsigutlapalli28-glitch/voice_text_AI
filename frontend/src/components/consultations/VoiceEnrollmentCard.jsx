@@ -35,6 +35,7 @@ export default function VoiceEnrollmentCard({ onStatusChange = null }) {
   const streamRef = useRef(null);
   const pcmCaptureRef = useRef(null);
   const timerRef = useRef(null);
+  const startingRef = useRef(false);
 
   const loadStatus = async () => {
     setLoading(true);
@@ -53,8 +54,17 @@ export default function VoiceEnrollmentCard({ onStatusChange = null }) {
     loadStatus();
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
+      if (pcmCaptureRef.current) {
+        try {
+          pcmCaptureRef.current.stopAndGetFullWav();
+        } catch {
+          // Ignore unmount teardown errors
+        }
+        pcmCaptureRef.current = null;
+      }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
       }
     };
   }, []);
@@ -78,11 +88,14 @@ export default function VoiceEnrollmentCard({ onStatusChange = null }) {
   };
 
   const startRecording = async () => {
+    if (recording || startingRef.current) return;
+    startingRef.current = true;
     setError('');
     setNotice('');
     setRecordedFile(null);
 
     if (!navigator.mediaDevices?.getUserMedia) {
+      startingRef.current = false;
       setError('Browser microphone capture is unavailable. Upload a 10-15 second WAV file instead.');
       return;
     }
@@ -104,6 +117,8 @@ export default function VoiceEnrollmentCard({ onStatusChange = null }) {
       }, 200);
     } catch {
       setError('Microphone permission denied or unavailable. Please allow microphone access or upload a WAV sample.');
+    } finally {
+      startingRef.current = false;
     }
   };
 
