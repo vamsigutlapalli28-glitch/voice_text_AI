@@ -37,8 +37,10 @@ from services.audio_service import (
     validate_content_type,
 )
 from services.gemini_service import (
+    ExtractedAudioResult,
     GeminiClientFactory,
     create_gemini_client,
+    generate_gemini_audio_json,
     generate_gemini_diarized_audio,
     generate_gemini_text,
     get_correlation_id,
@@ -87,6 +89,7 @@ async def stage_private_conversation_audio(
     *,
     upload: UploadFile,
     settings: Settings,
+    client_duration_seconds: Optional[float] = None,
 ) -> tuple[Path, str, str, int, Optional[float]]:
     """
     Validate and stream-store a conversation audio file inside private backend storage.
@@ -126,7 +129,8 @@ async def stage_private_conversation_audio(
             )
 
         duration = _probe_wav_duration(stored_path) if ext == "wav" else None
-        if duration is not None and duration > settings.max_diarization_duration_seconds:
+        effective_duration = duration if duration is not None else client_duration_seconds
+        if effective_duration is not None and effective_duration > settings.max_diarization_duration_seconds:
             limit_minutes = int(round(settings.max_diarization_duration_seconds / 60))
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
@@ -255,16 +259,44 @@ def process_conversation_job(
             conversation.warning_message = None
 
             _update_stage(db, conversation, conv_status="processing", stage="transcribing")
-            extracted = generate_gemini_diarized_audio(
-                settings=settings,
-                model=conversation.selected_model,
-                audio_path=audio_path,
-                mime_type=mime_type,
-                file_size_bytes=file_size,
-                language_hint=conversation.language_mode,
-                operation="multilingual_conversation",
-                client_factory=client_factory,
-            )
+            if conversation.selected_model == settings.effective_text_model:
+                parsed_json, usage_data = generate_gemini_audio_json(
+                    settings=settings,
+                    model=conversation.selected_model,
+                    audio_path=audio_path,
+                    mime_type=mime_type,
+                    file_size_bytes=file_size,
+                    system_instruction=(
+                        "You are a precise multilingual speech recognition engine. Transcribe the spoken audio verbatim "
+                        "in native script and return JSON with `transcript_text`, `detected_language_code`, and "
+                        "`segments` (`start`, `end`, `speaker`, `text`, `language_code`). Never fabricate speakers."
+                    ),
+                    prompt_text=(
+                        f"Language hint: {conversation.language_mode}."
+                        if conversation.language_mode and conversation.language_mode != "auto"
+                        else "Detect spoken language automatically and preserve each speaker turn."
+                    ),
+                    operation="multilingual_conversation_flash",
+                    client_factory=client_factory,
+                )
+                raw_segs = parsed_json.get("segments") or []
+                extracted = ExtractedAudioResult(
+                    text=str(parsed_json.get("transcript_text") or "").strip(),
+                    language_code=parsed_json.get("detected_language_code"),
+                    segments=raw_segs if isinstance(raw_segs, list) else [],
+                    usage=usage_data,
+                )
+            else:
+                extracted = generate_gemini_diarized_audio(
+                    settings=settings,
+                    model=conversation.selected_model,
+                    audio_path=audio_path,
+                    mime_type=mime_type,
+                    file_size_bytes=file_size,
+                    language_hint=conversation.language_mode,
+                    operation="multilingual_conversation",
+                    client_factory=client_factory,
+                )
 
             _update_stage(db, conversation, conv_status="processing", stage="identifying_languages")
             parsed = parse_diarized_segments(

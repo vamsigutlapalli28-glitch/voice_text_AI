@@ -919,3 +919,273 @@ def test_multi_file_isolation_romanization_single_speaker_and_unattributed_api(t
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_live_microphone_diarization_telugu_mime_types_and_consecutive_turns(tmp_path: Path) -> None:
+    """
+    Verify Live Microphone stopped-recording diarization workflow:
+    - Browser MediaRecorder formats: audio/webm;codecs=opus, audio/webm, audio/ogg;codecs=opus, audio/mp4, audio/wav
+    - Telugu 2-speaker conversation: Speaker 1 / Speaker 2 / Speaker 1 / Speaker 2 with timestamps, Romanization, Translation, and DB History
+    - Consecutive utterances from same speaker keep the same Speaker ID (never artificially alternating)
+    - 3 distinct speakers
+    - Missing speaker labels produce 'Unattributed' without fabrication
+    - >900s client duration rejected cleanly
+    """
+    engine, SessionLocal = _create_isolated_db(tmp_path)
+    scenario = {"mode": "telugu_two_speakers"}
+
+    def fake_generate_content(**kwargs):
+        model = kwargs.get("model", "")
+        if model == "gemini-3.5-transcribe":
+            at_cfg = getattr(kwargs.get("config"), "audio_transcription_config", None)
+            assert at_cfg is not None
+            assert at_cfg.diarization is True
+            assert at_cfg.word_timestamp is True
+
+            m = scenario["mode"]
+            if m == "telugu_two_speakers":
+                parts = [
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="నమస్కారం. మీ పేరు ఏమిటి?",
+                            language_code="te-IN",
+                            speaker_label="spk_1",
+                            start_offset="0.0s",
+                            end_offset="4.0s",
+                            words=[],
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="నా పేరు రవి. నేను బాగున్నాను.",
+                            language_code="te-IN",
+                            speaker_label="spk_2",
+                            start_offset="4.0s",
+                            end_offset="8.0s",
+                            words=[],
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="నేను కూడా బాగున్నాను.",
+                            language_code="te-IN",
+                            speaker_label="spk_1",
+                            start_offset="8.0s",
+                            end_offset="11.0s",
+                            words=[],
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="చాలా మంచిది. ముందుగా దాని ముఖ్యమైన లక్ష్యాలను నిర్ణయిద్దాం.",
+                            language_code="te-IN",
+                            speaker_label="spk_2",
+                            start_offset="11.0s",
+                            end_offset="16.0s",
+                            words=[],
+                        ),
+                    ),
+                ]
+                return SimpleNamespace(text=None, candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
+
+            if m == "same_speaker_continues":
+                parts = [
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="First sentence by speaker one.",
+                            language_code="en-US",
+                            speaker_label="spk_1",
+                            start_offset="0.0s",
+                            end_offset="2.0s",
+                            words=[],
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="Second consecutive sentence by speaker one.",
+                            language_code="en-US",
+                            speaker_label="spk_1",
+                            start_offset="2.1s",
+                            end_offset="5.0s",
+                            words=[],
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="Reply from speaker two.",
+                            language_code="en-US",
+                            speaker_label="spk_2",
+                            start_offset="5.2s",
+                            end_offset="7.5s",
+                            words=[],
+                        ),
+                    ),
+                ]
+                return SimpleNamespace(text=None, candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
+
+            if m == "three_speakers":
+                parts = [
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="One.", language_code="en-US", speaker_label="spk_1", start_offset="0.0s", end_offset="1.0s", words=[]
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="Two.", language_code="en-US", speaker_label="spk_2", start_offset="1.0s", end_offset="2.0s", words=[]
+                        ),
+                    ),
+                    SimpleNamespace(
+                        text=None,
+                        audio_transcription=SimpleNamespace(
+                            text="Three.", language_code="en-US", speaker_label="spk_3", start_offset="2.0s", end_offset="3.0s", words=[]
+                        ),
+                    ),
+                ]
+                return SimpleNamespace(text=None, candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
+
+            if m == "unattributed":
+                return SimpleNamespace(
+                    text=None,
+                    candidates=[
+                        SimpleNamespace(
+                            content=SimpleNamespace(
+                                parts=[SimpleNamespace(text="Audio without speaker metadata.", audio_transcription=None)]
+                            )
+                        )
+                    ],
+                )
+
+        prompt = str(kwargs.get("contents"))
+        if "transliterat" in str(kwargs.get("config")).lower():
+            if "మీ పేరు ఏమిటి" in prompt:
+                return SimpleNamespace(text='{"romanized_text": "Namaskaram. Mee peru emiti?"}')
+            if "నా పేరు రవి" in prompt:
+                return SimpleNamespace(text='{"romanized_text": "Naa peru Ravi. Nenu baagunnanu."}')
+            if "నేను కూడా బాగున్నాను" in prompt:
+                return SimpleNamespace(text='{"romanized_text": "Nenu kuda baagunnanu."}')
+            return SimpleNamespace(text='{"romanized_text": "Chala manchidi. Munduga daani mukhyamaina lakshyalanu nirnayiddam."}')
+
+        tr_map = {
+            "నమస్కారం. మీ పేరు ఏమిటి?": "Hello. What is your name?",
+            "నా పేరు రవి. నేను బాగున్నాను.": "My name is Ravi. I am fine.",
+            "నేను కూడా బాగున్నాను.": "I am also fine.",
+            "చాలా మంచిది. ముందుగా దాని ముఖ్యమైన లక్ష్యాలను నిర్ణయిద్దాం.": "Very good. First let us decide its important goals.",
+        }
+        return SimpleNamespace(text=tr_map.get(prompt, prompt))
+
+    fake_client = SimpleNamespace(
+        models=SimpleNamespace(generate_content=fake_generate_content),
+        files=SimpleNamespace(),
+    )
+    _setup_overrides(tmp_path, SessionLocal, fake_client=fake_client)
+
+    try:
+        with TestClient(app) as client:
+            reg = client.post(
+                "/api/auth/register",
+                json={"name": "Mic Tester", "email": "mictester@example.com", "password": "Password123!"},
+            ).json()
+            headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+            # Reject >900s live recording before saving
+            too_long = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("long_live.webm", b"webm-bytes", "audio/webm;codecs=opus")},
+                data={"duration_seconds": "905"},
+            )
+            assert too_long.status_code == 413
+
+            # Test 1: Telugu 2-speaker recording from browser audio/webm;codecs=opus
+            scenario["mode"] = "telugu_two_speakers"
+            r_te = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("live-recording-1.webm", b"webm-opus-audio", "audio/webm;codecs=opus")},
+                data={
+                    "title": "Live Telugu Sync",
+                    "target_language": "en",
+                    "language_mode": "te",
+                    "auto_translate": "true",
+                    "duration_seconds": "16",
+                },
+            )
+            assert r_te.status_code == 202
+            conv_id = r_te.json()["id"]
+
+            rom_resp = client.post(f"/api/multilingual/conversations/{conv_id}/romanize", headers=headers)
+            assert rom_resp.status_code == 200
+            detail = rom_resp.json()
+            assert detail["speaker_count"] == 2
+            assert detail["diarization_status"] == "diarized"
+            segs = detail["segments"]
+            assert [s["speaker_label"] for s in segs] == ["Speaker 1", "Speaker 2", "Speaker 1", "Speaker 2"]
+            assert [s["original_text"] for s in segs] == [
+                "నమస్కారం. మీ పేరు ఏమిటి?",
+                "నా పేరు రవి. నేను బాగున్నాను.",
+                "నేను కూడా బాగున్నాను.",
+                "చాలా మంచిది. ముందుగా దాని ముఖ్యమైన లక్ష్యాలను నిర్ణయిద్దాం.",
+            ]
+            assert segs[0]["romanized_text"] == "Namaskaram. Mee peru emiti?"
+            assert segs[0]["translations"][0]["translated_text"] == "Hello. What is your name?"
+            assert segs[1]["romanized_text"] == "Naa peru Ravi. Nenu baagunnanu."
+            assert segs[1]["translations"][0]["translated_text"] == "My name is Ravi. I am fine."
+
+            # History persists exact speaker turns & timestamps
+            hist_list = client.get("/api/multilingual/conversations", headers=headers).json()
+            assert any(item["id"] == conv_id and item["speaker_count"] == 2 for item in hist_list["items"])
+            reopened = client.get(f"/api/multilingual/conversations/{conv_id}", headers=headers).json()
+            assert [s["speaker_label"] for s in reopened["segments"]] == ["Speaker 1", "Speaker 2", "Speaker 1", "Speaker 2"]
+            assert reopened["segments"][0]["start_time"] == 0.0
+            assert reopened["segments"][0]["end_time"] == 4.0
+
+            # Test 3 + Test 8: Consecutive turns from same speaker via audio/mp4 (.mp4)
+            scenario["mode"] = "same_speaker_continues"
+            r_same = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("safari-live.mp4", b"mp4-audio", "audio/mp4")},
+                data={"language_mode": "en", "auto_translate": "false"},
+            )
+            assert r_same.status_code == 202
+            d_same = client.get(f"/api/multilingual/conversations/{r_same.json()['id']}", headers=headers).json()
+            assert [s["speaker_label"] for s in d_same["segments"]] == ["Speaker 1", "Speaker 1", "Speaker 2"]
+
+            # Test 2 + Test 8: Three speakers via audio/ogg;codecs=opus
+            scenario["mode"] = "three_speakers"
+            r_three = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("firefox-live.ogg", b"ogg-opus-audio", "audio/ogg;codecs=opus")},
+                data={"language_mode": "en", "auto_translate": "false"},
+            )
+            assert r_three.status_code == 202
+            d_three = client.get(f"/api/multilingual/conversations/{r_three.json()['id']}", headers=headers).json()
+            assert d_three["speaker_count"] == 3
+            assert [s["speaker_label"] for s in d_three["segments"]] == ["Speaker 1", "Speaker 2", "Speaker 3"]
+
+            # Test 4: Missing attribution stays Unattributed
+            scenario["mode"] = "unattributed"
+            r_missing = client.post(
+                "/api/multilingual/conversations",
+                headers=headers,
+                files={"file": ("unattr.webm", b"webm-audio", "audio/webm")},
+                data={"auto_translate": "false"},
+            )
+            assert r_missing.status_code == 202
+            d_missing = client.get(f"/api/multilingual/conversations/{r_missing.json()['id']}", headers=headers).json()
+            assert d_missing["speaker_attribution_missing"] is True
+            assert d_missing["segments"][0]["speaker_label"] == "Unattributed"
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

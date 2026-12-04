@@ -268,8 +268,7 @@ def transcribe_audio_file(
         raw_duration = validated.duration_seconds
         segments = _normalize_segments([seg.model_dump() for seg in validated.segments])
     else:
-        is_live_mode = transcription_mode == "online_microphone_batch"
-        if not is_live_mode and caps.get("supports_diarization"):
+        if caps.get("supports_diarization"):
             extracted = generate_gemini_diarized_audio(
                 settings=settings,
                 model=selected_model,
@@ -277,7 +276,11 @@ def transcribe_audio_file(
                 mime_type=mime_type,
                 file_size_bytes=staged_audio.file_size_bytes,
                 language_hint=explicit_iso_lang,
-                operation="audio_transcription_diarized",
+                operation=(
+                    "live_audio_transcription_diarized"
+                    if transcription_mode == "online_microphone_batch"
+                    else "audio_transcription_diarized"
+                ),
                 client_factory=client_factory,
             )
         else:

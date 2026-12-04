@@ -2,6 +2,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../context/AuthContext.jsx';
+import HistoryPage from '../pages/HistoryPage.jsx';
+import LiveTranscribePage from '../pages/LiveTranscribePage.jsx';
 import MultilingualVoiceAssistantPage from '../pages/MultilingualVoiceAssistantPage.jsx';
 import * as apiService from '../services/api.js';
 
@@ -31,6 +33,13 @@ vi.mock('../services/api.js', async () => {
     exportMultilingualConversation: vi.fn().mockResolvedValue(undefined),
     deleteMultilingualConversation: vi.fn().mockResolvedValue({ message: 'Deleted' }),
     retryMultilingualConversation: vi.fn(),
+    fetchSupportedLanguages: vi.fn().mockResolvedValue({
+      languages: [
+        { code: 'en', name: 'English', native_name: 'English', region: 'Global' },
+        { code: 'te', name: 'Telugu', native_name: 'తెలుగు', region: 'India' },
+      ],
+    }),
+    fetchTranscriptions: vi.fn().mockResolvedValue({ total: 0, items: [] }),
   };
 });
 
@@ -448,6 +457,316 @@ describe('Multilingual Voice Assistant Dashboard', () => {
       expect(screen.getByText('I am fine.')).toBeInTheDocument();
     } finally {
       cleanup();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('records two-speaker Telugu audio on Live Microphone, submits full stopped recording for diarization across all 4 script modes, and preserves conversation in History', async () => {
+    const origMediaDevices = navigator.mediaDevices;
+    const origMediaRecorder = window.MediaRecorder;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+
+    URL.createObjectURL = vi.fn(() => 'blob:live-mic');
+    URL.revokeObjectURL = vi.fn();
+
+    class MockMediaRecorder {
+      static isTypeSupported(mime) {
+        return mime === 'audio/webm;codecs=opus';
+      }
+      constructor(_stream, opts) {
+        this.mimeType = opts?.mimeType || 'audio/webm';
+        this.state = 'inactive';
+        this.ondataavailable = null;
+        this.onstop = null;
+      }
+      start() {
+        this.state = 'recording';
+      }
+      pause() {
+        this.state = 'paused';
+      }
+      resume() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        if (this.ondataavailable) {
+          this.ondataavailable({ data: new Blob(['mock-opus-bytes'], { type: this.mimeType }) });
+        }
+        if (this.onstop) this.onstop();
+      }
+    }
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: vi.fn() }],
+        }),
+      },
+    });
+    window.MediaRecorder = MockMediaRecorder;
+
+    const teluguLiveConv = {
+      id: 77,
+      user_id: 1,
+      title: 'Live Recording (10:20 AM)',
+      source_filename: 'live-recording-1.webm',
+      target_language: 'en',
+      language_mode: 'te',
+      auto_translate: true,
+      status: 'completed',
+      current_stage: 'completed',
+      speaker_count: 2,
+      segment_count: 4,
+      experimental_speaker_warning: false,
+      diarization_status: 'diarized',
+      speaker_attribution_missing: false,
+      duration_seconds: 16.0,
+      file_size_bytes: 2048,
+      selected_model: 'gemini-3.5-transcribe',
+      warning_message: null,
+      error_message: null,
+      has_timestamps: true,
+      audio_available: true,
+      created_at: '2026-12-04T10:20:00Z',
+      updated_at: '2026-12-04T10:20:05Z',
+      speakers: [
+        {
+          id: 301,
+          conversation_id: 77,
+          speaker_key: 'speaker_1',
+          speaker_label: 'Speaker 1',
+          display_name: 'Speaker 1',
+          color_hex: '#8b5cf6',
+          preferred_language: 'te',
+          segment_count: 2,
+          total_duration_seconds: 7.0,
+          detected_languages: ['te'],
+          created_at: '2026-12-04T10:20:01Z',
+        },
+        {
+          id: 302,
+          conversation_id: 77,
+          speaker_key: 'speaker_2',
+          speaker_label: 'Speaker 2',
+          display_name: 'Speaker 2',
+          color_hex: '#3b82f6',
+          preferred_language: 'te',
+          segment_count: 2,
+          total_duration_seconds: 9.0,
+          detected_languages: ['te'],
+          created_at: '2026-12-04T10:20:01Z',
+        },
+      ],
+      segments: [
+        {
+          id: 901,
+          conversation_id: 77,
+          speaker_id: 301,
+          speaker_key: 'speaker_1',
+          speaker_label: 'Speaker 1',
+          speaker_display_name: 'Speaker 1',
+          speaker_color: '#8b5cf6',
+          sequence_number: 1,
+          start_time: 0.0,
+          end_time: 4.0,
+          detected_language: 'te',
+          detected_language_name: 'Telugu',
+          original_text: 'నమస్కారం. మీ పేరు ఏమిటి?',
+          romanized_text: 'Namaskaram. Mee peru emiti?',
+          confidence: null,
+          translations: [
+            {
+              id: 1001,
+              segment_id: 901,
+              target_language: 'en',
+              target_language_name: 'English',
+              translated_text: 'Hello. What is your name?',
+              translation_status: 'completed',
+              model_used: 'gemini-3.8-flash',
+              created_at: '2026-12-04T10:20:02Z',
+              updated_at: '2026-12-04T10:20:02Z',
+            },
+          ],
+          created_at: '2026-12-04T10:20:01Z',
+          updated_at: '2026-12-04T10:20:01Z',
+        },
+        {
+          id: 902,
+          conversation_id: 77,
+          speaker_id: 302,
+          speaker_key: 'speaker_2',
+          speaker_label: 'Speaker 2',
+          speaker_display_name: 'Speaker 2',
+          speaker_color: '#3b82f6',
+          sequence_number: 2,
+          start_time: 4.0,
+          end_time: 8.0,
+          detected_language: 'te',
+          detected_language_name: 'Telugu',
+          original_text: 'నా పేరు రవి. నేను బాగున్నాను.',
+          romanized_text: 'Naa peru Ravi. Nenu baagunnanu.',
+          confidence: null,
+          translations: [
+            {
+              id: 1002,
+              segment_id: 902,
+              target_language: 'en',
+              target_language_name: 'English',
+              translated_text: 'My name is Ravi. I am fine.',
+              translation_status: 'completed',
+              model_used: 'gemini-3.8-flash',
+              created_at: '2026-12-04T10:20:02Z',
+              updated_at: '2026-12-04T10:20:02Z',
+            },
+          ],
+          created_at: '2026-12-04T10:20:01Z',
+          updated_at: '2026-12-04T10:20:01Z',
+        },
+        {
+          id: 903,
+          conversation_id: 77,
+          speaker_id: 301,
+          speaker_key: 'speaker_1',
+          speaker_label: 'Speaker 1',
+          speaker_display_name: 'Speaker 1',
+          speaker_color: '#8b5cf6',
+          sequence_number: 3,
+          start_time: 8.0,
+          end_time: 11.0,
+          detected_language: 'te',
+          detected_language_name: 'Telugu',
+          original_text: 'నేను కూడా బాగున్నాను.',
+          romanized_text: 'Nenu kuda baagunnanu.',
+          confidence: null,
+          translations: [
+            {
+              id: 1003,
+              segment_id: 903,
+              target_language: 'en',
+              target_language_name: 'English',
+              translated_text: 'I am also fine.',
+              translation_status: 'completed',
+              model_used: 'gemini-3.8-flash',
+              created_at: '2026-12-04T10:20:02Z',
+              updated_at: '2026-12-04T10:20:02Z',
+            },
+          ],
+          created_at: '2026-12-04T10:20:01Z',
+          updated_at: '2026-12-04T10:20:01Z',
+        },
+        {
+          id: 904,
+          conversation_id: 77,
+          speaker_id: 302,
+          speaker_key: 'speaker_2',
+          speaker_label: 'Speaker 2',
+          speaker_display_name: 'Speaker 2',
+          speaker_color: '#3b82f6',
+          sequence_number: 4,
+          start_time: 11.0,
+          end_time: 16.0,
+          detected_language: 'te',
+          detected_language_name: 'Telugu',
+          original_text: 'చాలా మంచిది. ముందుగా దాని ముఖ్యమైన లక్ష్యాలను నిర్ణయిద్దాం.',
+          romanized_text: 'Chala manchidi. Munduga daani mukhyamaina lakshyalanu nirnayiddam.',
+          confidence: null,
+          translations: [
+            {
+              id: 1004,
+              segment_id: 904,
+              target_language: 'en',
+              target_language_name: 'English',
+              translated_text: 'Very good. First let us decide its important goals.',
+              translation_status: 'completed',
+              model_used: 'gemini-3.8-flash',
+              created_at: '2026-12-04T10:20:02Z',
+              updated_at: '2026-12-04T10:20:02Z',
+            },
+          ],
+          created_at: '2026-12-04T10:20:01Z',
+          updated_at: '2026-12-04T10:20:01Z',
+        },
+      ],
+    };
+
+    try {
+      apiService.createMultilingualConversation.mockResolvedValueOnce(teluguLiveConv);
+      apiService.fetchMultilingualConversations.mockResolvedValueOnce({
+        total: 1,
+        stats: { total_recordings: 1, processed_conversations: 1, total_speakers_detected: 2 },
+        items: [teluguLiveConv],
+      });
+      apiService.fetchMultilingualConversationDetail.mockResolvedValueOnce(teluguLiveConv);
+
+      render(
+        <MemoryRouter initialEntries={['/live']}>
+          <AuthProvider>
+            <LiveTranscribePage />
+          </AuthProvider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText(/Batch Microphone Mode:/i)).toBeInTheDocument();
+
+      // Start Recording -> Stop Recording
+      fireEvent.click(screen.getByRole('button', { name: /Start Recording/i }));
+      await waitFor(() => expect(screen.getByRole('button', { name: /Stop Recording/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /Stop Recording/i }));
+
+      expect((await screen.findAllByText(/Clip Ready/i)).length).toBeGreaterThanOrEqual(1);
+      fireEvent.click(screen.getByRole('button', { name: /Transcribe Recorded Audio/i }));
+
+      // Verify full stopped recording was uploaded via multilingual diarization API
+      await waitFor(() => expect(apiService.createMultilingualConversation).toHaveBeenCalledTimes(1));
+
+      // Verify all 4 Telugu turns & MM:SS timestamps & Speaker 1 / Speaker 2 labels appear
+      expect(await screen.findByText('నమస్కారం. మీ పేరు ఏమిటి?')).toBeInTheDocument();
+      expect(screen.getByText('నా పేరు రవి. నేను బాగున్నాను.')).toBeInTheDocument();
+      expect(screen.getByText('నేను కూడా బాగున్నాను.')).toBeInTheDocument();
+      expect(screen.getByText('చాలా మంచిది. ముందుగా దాని ముఖ్యమైన లక్ష్యాలను నిర్ణయిద్దాం.')).toBeInTheDocument();
+      expect(screen.getByText('00:00 – 00:04')).toBeInTheDocument();
+      expect(screen.getByText('00:04 – 00:08')).toBeInTheDocument();
+
+      // Switch script tabs retaining speaker IDs in all modes
+      fireEvent.click(screen.getByRole('tab', { name: 'Romanized Script' }));
+      expect(screen.getByText('Namaskaram. Mee peru emiti?')).toBeInTheDocument();
+      expect(screen.getAllByText(/Speaker 1 — Romanized Script/).length).toBe(2);
+      expect(screen.queryByText('నమస్కారం. మీ పేరు ఏమిటి?')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('tab', { name: 'English Translation' }));
+      expect(screen.getByText('Hello. What is your name?')).toBeInTheDocument();
+      expect(screen.getAllByText(/Speaker 2 — English Translation/).length).toBe(2);
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Show All Three' }));
+      expect(screen.getByText('నమస్కారం. మీ పేరు ఏమిటి?')).toBeInTheDocument();
+      expect(screen.getByText('Namaskaram. Mee peru emiti?')).toBeInTheDocument();
+      expect(screen.getByText('Hello. What is your name?')).toBeInTheDocument();
+      cleanup();
+
+      // Reopen conversation in History page and confirm speaker-separated dialogue
+      render(
+        <MemoryRouter initialEntries={['/history']}>
+          <AuthProvider>
+            <HistoryPage />
+          </AuthProvider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('Live Recording (10:20 AM)')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /View Conversation/i }));
+      expect(await screen.findByText('నమస్కారం. మీ పేరు ఏమిటి?')).toBeInTheDocument();
+      expect(screen.getByText('00:11 – 00:16')).toBeInTheDocument();
+    } finally {
+      cleanup();
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: origMediaDevices,
+      });
+      window.MediaRecorder = origMediaRecorder;
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }

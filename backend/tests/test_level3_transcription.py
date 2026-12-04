@@ -861,15 +861,22 @@ def test_prerecorded_diarization_two_three_speakers_missing_labels_429_and_live_
             assert du["segments"][0]["speaker"] is None
             assert "Speaker 1:" not in du["transcript_text"]
 
-            # 5. Live transcription stays separate from prerecorded multi-speaker diarization
-            mode["case"] = "live"
+            # 5. Live microphone batch transcription uses the exact same diarization config
+            mode["case"] = "two_speakers"
             calls.clear()
             r_live = client.post(
                 "/api/transcribe/live",
-                files={"file": ("mic.webm", b"webm-audio", "audio/webm")},
+                files={"file": ("mic.webm", b"webm-audio", "audio/webm;codecs=opus")},
             )
             assert r_live.status_code == 200
-            assert calls[0]["cfg"] is None  # Did not send prerecorded diarization config
+            live_data = r_live.json()
+            assert live_data["transcription_mode"] == "online_microphone_batch"
+            assert live_data["supports_diarization"] is True
+            assert [s["speaker"] for s in live_data["segments"]] == ["Speaker 1", "Speaker 2"]
+            live_at_cfg = getattr(calls[0]["cfg"], "audio_transcription_config", None)
+            assert live_at_cfg is not None
+            assert live_at_cfg.diarization is True
+            assert live_at_cfg.word_timestamp is True
 
             # 6. Malformed empty candidates -> HTTP 422
             mode["case"] = "malformed_empty"

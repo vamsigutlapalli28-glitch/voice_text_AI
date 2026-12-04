@@ -240,6 +240,8 @@ export async function createMultilingualConversation({
   targetLanguage = 'en',
   languageMode = 'auto',
   autoTranslate = true,
+  durationSeconds = null,
+  model = '',
   idempotencyKey = '',
   onUploadProgress,
 }) {
@@ -255,6 +257,12 @@ export async function createMultilingualConversation({
   formData.append('target_language', targetLanguage || 'en');
   formData.append('language_mode', languageMode || 'auto');
   formData.append('auto_translate', String(Boolean(autoTranslate)));
+  if (durationSeconds != null && Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) >= 0) {
+    formData.append('duration_seconds', String(Number(durationSeconds)));
+  }
+  if (model && model.trim()) {
+    formData.append('model', model.trim());
+  }
   if (idempotencyKey) {
     formData.append('idempotency_key', idempotencyKey);
   }

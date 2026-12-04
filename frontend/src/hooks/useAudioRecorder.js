@@ -6,6 +6,7 @@ const PREFERRED_MIME_TYPES = [
   { mime: 'audio/ogg;codecs=opus', ext: 'ogg' },
   { mime: 'audio/ogg', ext: 'ogg' },
   { mime: 'audio/mp4', ext: 'm4a' },
+  { mime: 'audio/wav', ext: 'wav' },
 ];
 
 function selectSupportedMimeType() {
@@ -56,6 +57,7 @@ export function useAudioRecorder({ onAudioChunk, timesliceMs = 1000 } = {}) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState(null);
   const [recordedFilename, setRecordedFilename] = useState('');
+  const [recordedMimeType, setRecordedMimeType] = useState('');
   const [recordedUrl, setRecordedUrl] = useState('');
   const [canPause, setCanPause] = useState(true);
   const [audioLevels, setAudioLevels] = useState(() => new Array(32).fill(0.08));
@@ -190,6 +192,7 @@ export function useAudioRecorder({ onAudioChunk, timesliceMs = 1000 } = {}) {
     setError('');
     setRecordedBlob(null);
     setRecordedFilename('');
+    setRecordedMimeType('');
     setRecordedUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return '';
@@ -220,15 +223,29 @@ export function useAudioRecorder({ onAudioChunk, timesliceMs = 1000 } = {}) {
 
       recorder.onstop = () => {
         const finalMime = recorder.mimeType || mime || 'audio/webm';
-        const finalExt = finalMime.includes('ogg')
-          ? 'ogg'
-          : finalMime.includes('mp4')
-            ? 'm4a'
-            : ext || 'webm';
+        const finalExt = finalMime.includes('wav')
+          ? 'wav'
+          : finalMime.includes('ogg')
+            ? 'ogg'
+            : finalMime.includes('mp4') || finalMime.includes('m4a')
+              ? 'm4a'
+              : ext || 'webm';
         const blob = new Blob(chunksRef.current, { type: finalMime });
+        if (!blob || blob.size === 0) {
+          setRecordedBlob(null);
+          setRecordedFilename('');
+          setRecordedMimeType(finalMime);
+          setRecordedUrl('');
+          setError('Recorded audio is empty (0 bytes). Please check your microphone and try again.');
+          setStatus('idle');
+          setAudioLevels(new Array(32).fill(0.08));
+          stopVisualMonitoring();
+          return;
+        }
         const url = URL.createObjectURL(blob);
         setRecordedBlob(blob);
         setRecordedFilename(`live-recording-${Date.now()}.${finalExt}`);
+        setRecordedMimeType(finalMime);
         setRecordedUrl(url);
         setStatus('stopped');
         setAudioLevels(new Array(32).fill(0.08));
@@ -294,6 +311,7 @@ export function useAudioRecorder({ onAudioChunk, timesliceMs = 1000 } = {}) {
     setElapsedSeconds(0);
     setRecordedBlob(null);
     setRecordedFilename('');
+    setRecordedMimeType('');
     setRecordedUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return '';
@@ -310,6 +328,7 @@ export function useAudioRecorder({ onAudioChunk, timesliceMs = 1000 } = {}) {
     elapsedSeconds,
     recordedBlob,
     recordedFilename,
+    recordedMimeType,
     recordedUrl,
     canPause,
     audioLevels,

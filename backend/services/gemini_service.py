@@ -32,6 +32,7 @@ AUDIO_MIME_BY_EXTENSION: Dict[str, str] = {
     "mp3": "audio/mp3",
     "wav": "audio/wav",
     "m4a": "audio/m4a",
+    "mp4": "audio/mp4",
     "flac": "audio/flac",
     "ogg": "audio/ogg",
     "webm": "audio/webm",

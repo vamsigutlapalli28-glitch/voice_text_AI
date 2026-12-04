@@ -15,11 +15,12 @@ from config import Settings
 logger = logging.getLogger("voicetext_ai.audio")
 
 UPLOAD_AUDIO_EXTENSIONS: Set[str] = {"mp3", "wav", "m4a", "flac", "ogg"}
-LIVE_AUDIO_EXTENSIONS: Set[str] = {"mp3", "wav", "m4a", "flac", "ogg", "webm"}
+LIVE_AUDIO_EXTENSIONS: Set[str] = {"mp3", "wav", "m4a", "flac", "ogg", "webm", "mp4"}
 
 ALLOWED_AUDIO_MIME_PREFIXES = (
     "audio/",
     "video/webm",
+    "video/mp4",
     "application/ogg",
     "application/octet-stream",
 )

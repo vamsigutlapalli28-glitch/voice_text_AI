@@ -86,11 +86,13 @@ def _session_factory_from_db(db: Session) -> sessionmaker[Session]:
 )
 async def create_conversation(
     background_tasks: BackgroundTasks,
-    file: UploadFile = File(..., description="Audio recording (mp3, wav, m4a, flac, ogg, webm)"),
+    file: UploadFile = File(..., description="Audio recording (mp3, wav, m4a, mp4, flac, ogg, webm)"),
     title: Optional[str] = Form(default=None, max_length=255),
     target_language: str = Form(default="en", min_length=2, max_length=32),
     language_mode: str = Form(default="auto", min_length=2, max_length=32),
     auto_translate: bool = Form(default=True),
+    duration_seconds: Optional[float] = Form(default=None, ge=0.0),
+    model: Optional[str] = Form(default=None, max_length=64),
     idempotency_key: Optional[str] = Form(default=None, max_length=64),
     x_idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     settings: Settings = Depends(get_settings),
@@ -101,9 +103,17 @@ async def create_conversation(
     """Validate audio, persist an idempotent job, and execute multi-speaker Gemini processing."""
     ensure_gemini_configured(settings)
 
-    stored_path, safe_name, ext, size_bytes, duration_seconds = await stage_private_conversation_audio(
+    selected_model = (model or settings.effective_transcribe_model).strip()
+    if selected_model not in {settings.effective_transcribe_model, settings.effective_text_model, "gemini-3.5-transcribe", "gemini-3.8-flash"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported transcription model '{selected_model}'.",
+        )
+
+    stored_path, safe_name, ext, size_bytes, wav_duration = await stage_private_conversation_audio(
         upload=file,
         settings=settings,
+        client_duration_seconds=duration_seconds,
     )
     mime_type = resolve_audio_mime_type(ext)
 
@@ -115,11 +125,11 @@ async def create_conversation(
         stored_path=stored_path,
         mime_type=mime_type,
         file_size_bytes=size_bytes,
-        duration_seconds=duration_seconds,
+        duration_seconds=wav_duration if wav_duration is not None else duration_seconds,
         target_language=target_language,
         language_mode=language_mode,
         auto_translate=auto_translate,
-        selected_model=settings.effective_transcribe_model,
+        selected_model=selected_model,
         idempotency_key=idempotency_key or x_idempotency_key,
     )
 

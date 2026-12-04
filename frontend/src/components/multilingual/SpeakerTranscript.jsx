@@ -28,11 +28,21 @@ const VIEW_MODES = [
   { id: 'translated', label: 'English Translation' },
 ];
 
+function formatClockToken(sec) {
+  if (sec == null || !Number.isFinite(Number(sec))) return '?:??';
+  const total = Math.max(0, Math.floor(Number(sec)));
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 function formatTimeRange(start, end) {
   if (start == null && end == null) return 'No timestamp';
-  const s = start != null ? `${start.toFixed(1)}s` : '?';
-  const e = end != null ? `${end.toFixed(1)}s` : '?';
-  return `${s} - ${e}`;
+  return `${formatClockToken(start)} – ${formatClockToken(end)}`;
 }
 
 function getSegmentTranslation(segment, targetLanguage) {
@@ -296,7 +306,7 @@ export default function SpeakerTranscript({
                   <div className="mva-speech-box">
                     <div className="mva-speech-box-label">
                       <span>
-                        Original Speech
+                        {seg.speaker_display_name} — Original Script
                         {seg.detected_language_name ? ` • ${seg.detected_language_name}` : ''}
                       </span>
                       {!isEditing && (
@@ -328,7 +338,7 @@ export default function SpeakerTranscript({
                 {showRomanized && (
                   <div className="mva-speech-box">
                     <div className="mva-speech-box-label">
-                      <span>Romanized Script</span>
+                      <span>{seg.speaker_display_name} — Romanized Script</span>
                       {onRomanizeSegment && (
                         <button
                           type="button"
@@ -357,7 +367,12 @@ export default function SpeakerTranscript({
                 {showTranslated && (
                   <div className="mva-speech-box">
                     <div className="mva-speech-box-label">
-                      <span>Translation ({tr?.target_language_name || targetLanguage})</span>
+                      <span>
+                        {seg.speaker_display_name} —{' '}
+                        {tr?.target_language_name || targetLanguage === 'en'
+                          ? `${tr?.target_language_name || 'English'} Translation`
+                          : `Translation (${targetLanguage})`}
+                      </span>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
