@@ -24,9 +24,21 @@ class Settings(BaseSettings):
 
     # Security & Rate Limiting
     secret_key: str = "replace-with-a-strong-random-secret-key"
+    voice_embedding_key: str = ""
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = Field(default=60, ge=5, le=10080)
     rate_limit_default: str = "60/minute"
+
+    # SpeechBrain Speaker Verification (Doctor Voice ID)
+    speechbrain_model_source: str = "speechbrain/spkrec-ecapa-tdnn"
+    speechbrain_savedir: str = "../model_cache/spkrec_ecapa_tdnn"
+    voice_enrollment_min_seconds: float = Field(default=10.0, ge=3.0, le=30.0)
+    voice_enrollment_max_seconds: float = Field(default=15.0, ge=5.0, le=60.0)
+    voice_match_threshold: float = Field(default=0.68, ge=0.2, le=0.99)
+    voice_uncertain_threshold: float = Field(default=0.56, ge=0.1, le=0.95)
+    voice_match_margin_threshold: float = Field(default=0.06, ge=0.0, le=0.5)
+    voice_min_chunk_seconds: float = Field(default=1.5, ge=0.5, le=10.0)
+    audio_cleanup_abandon_hours: int = Field(default=6, ge=1, le=168)
 
     # Database
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/voicetext_ai"

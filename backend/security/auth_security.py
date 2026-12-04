@@ -117,6 +117,18 @@ def get_current_user(
     return _resolve_user_from_token(credentials.credentials, db, settings)
 
 
+def require_doctor_user(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Require an authenticated doctor or admin account."""
+    if (current_user.role or "doctor").lower() not in {"doctor", "admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Doctor account privileges are required for this action.",
+        )
+    return current_user
+
+
 def get_optional_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     db: Session = Depends(get_db),
@@ -132,3 +144,15 @@ def get_optional_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return _resolve_user_from_token(credentials.credentials, db, settings)
+
+
+def require_doctor_user(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Require an authenticated doctor or admin account."""
+    if (current_user.role or "doctor").lower() not in {"doctor", "admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Doctor account privileges are required for this action.",
+        )
+    return current_user

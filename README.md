@@ -73,13 +73,15 @@ git push -u origin main
 ### Step 2: Deploy Backend & PostgreSQL on Render
 
 1. Open the Render Dashboard and select **New -> Blueprint** (uses `render.yaml`), OR create a **PostgreSQL** database + **Web Service** (`Root Directory: backend`):
-   - **Build Command**: `pip install -r requirements.txt`
+   - **Build Command (standard API)**: `pip install -r requirements.txt`
+   - **Build Command (with SpeechBrain ECAPA-TDNN Doctor Voice Identification on Python 3.10–3.13 / Standard Plan >= 2 GB RAM)**: `pip install -r requirements.txt && pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-voice.txt`
    - **Start Command**: `alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`
    - **Health Check Path**: `/api/health`
 2. Configure Render environment variables:
    - `APP_ENV=production`
    - `DEBUG=false`
    - `SECRET_KEY=<strong-random-64-char-secret>`
+   - `VOICE_EMBEDDING_KEY=<strong-random-64-char-secret-for-voiceprints>`
    - `DATABASE_URL=<Render PostgreSQL Internal Connection String>`
    - `GEMINI_API_KEY=<your-google-gemini-api-key>`
    - `GEMINI_API_VERSION=v1beta`
@@ -87,6 +89,9 @@ git push -u origin main
    - `GEMINI_MODEL=gemini-3.8-flash`
    - `GEMINI_TIMEOUT_SECONDS=120`
    - `MAX_DIARIZATION_DURATION_SECONDS=900` *(15-minute limit for multi-speaker diarization and word timestamps with `gemini-3.5-transcribe`)*
+   - `SPEECHBRAIN_MODEL_SOURCE=speechbrain/spkrec-ecapa-tdnn`
+   - `VOICE_MATCH_THRESHOLD=0.68`
+   - `VOICE_UNCERTAIN_THRESHOLD=0.56`
    - `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`
 
 ### Step 3: Deploy Frontend on Vercel

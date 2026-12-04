@@ -7,6 +7,8 @@ import HomePage from './pages/HomePage.jsx';
 import LiveTranscribePage from './pages/LiveTranscribePage.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import MultilingualVoiceAssistantPage from './pages/MultilingualVoiceAssistantPage.jsx';
+import PatientPortalPage from './pages/PatientPortalPage.jsx';
+import ConsultationsPage from './pages/ConsultationsPage.jsx';
 import RegisterPage from './pages/RegisterPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import TranscribePage from './pages/TranscribePage.jsx';
@@ -48,6 +50,22 @@ export default function App() {
           element={
             <ProtectedRoute>
               <MultilingualVoiceAssistantPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/consultations"
+          element={
+            <ProtectedRoute>
+              <ConsultationsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/patient-portal"
+          element={
+            <ProtectedRoute>
+              <PatientPortalPage />
             </ProtectedRoute>
           }
         />

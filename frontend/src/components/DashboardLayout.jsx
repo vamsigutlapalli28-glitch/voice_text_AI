@@ -10,6 +10,8 @@ import {
   LogOut,
   Mic,
   Settings,
+  ShieldCheck,
+  Stethoscope,
   User,
   Users,
 } from 'lucide-react';
@@ -20,6 +22,8 @@ const Scene3DBackground = lazy(() => import('./3d/Scene3DBackground.jsx'));
 
 const SIDEBAR_LINKS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/consultations', label: 'Consultations', icon: Stethoscope, doctorOnly: true },
+  { to: '/patient-portal', label: 'Patient Portal', icon: ShieldCheck },
   { to: '/assistant', label: 'Voice Assistant', icon: Users },
   { to: '/transcribe', label: 'Audio-to-Text', icon: FileAudio },
   { to: '/live', label: 'Live Microphone', icon: Mic },
@@ -74,7 +78,7 @@ export default function DashboardLayout({ title, subtitle, actions, children }) 
           </Link>
 
           <nav className="workspace-nav">
-            {SIDEBAR_LINKS.map((item) => {
+            {SIDEBAR_LINKS.filter((item) => !(item.doctorOnly && user?.role === 'patient')).map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink

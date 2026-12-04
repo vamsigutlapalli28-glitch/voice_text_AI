@@ -24,6 +24,8 @@ services:
         value: INFO
       - key: SECRET_KEY
         generateValue: true
+      - key: VOICE_EMBEDDING_KEY
+        generateValue: true
       - key: JWT_ALGORITHM
         value: HS256
       - key: ACCESS_TOKEN_EXPIRE_MINUTES
@@ -48,3 +50,9 @@ services:
         value: "25"
       - key: MAX_DIARIZATION_DURATION_SECONDS
         value: "900"
+      - key: SPEECHBRAIN_MODEL_SOURCE
+        value: speechbrain/spkrec-ecapa-tdnn
+      - key: VOICE_MATCH_THRESHOLD
+        value: "0.68"
+      - key: VOICE_UNCERTAIN_THRESHOLD
+        value: "0.56"

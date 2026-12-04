@@ -14,6 +14,9 @@ class UserProfileResponse(BaseModel):
     id: int
     name: str
     email: EmailStr
+    role: str = "doctor"
+    specialty: Optional[str] = None
+    phone: Optional[str] = None
     preferred_language: str
     theme_preference: str
     default_model: str
@@ -33,6 +36,8 @@ class UserSettingsUpdateRequest(BaseModel):
     """Request payload to update user profile and transcription preferences."""
 
     name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    specialty: Optional[str] = Field(default=None, max_length=120)
+    phone: Optional[str] = Field(default=None, max_length=32)
     preferred_language: Optional[str] = Field(default=None, min_length=2, max_length=16)
     theme_preference: Optional[Literal["dark-navy", "midnight-indigo"]] = None
     default_model: Optional[

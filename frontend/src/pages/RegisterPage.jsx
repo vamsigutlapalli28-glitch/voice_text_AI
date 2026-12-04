@@ -18,6 +18,8 @@ export default function RegisterPage() {
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [role, setRole] = useState('doctor');
+  const [specialty, setSpecialty] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -70,6 +72,8 @@ export default function RegisterPage() {
         name: name.trim(),
         email: email.trim(),
         password,
+        role,
+        specialty: role === 'doctor' ? specialty.trim() || null : null,
       });
       setSuccessMessage('Account created successfully! Redirecting to your dashboard...');
       redirectTimerRef.current = setTimeout(() => {
@@ -124,6 +128,33 @@ export default function RegisterPage() {
                 className="form-control"
               />
             </div>
+
+            <div className="form-field">
+              <label htmlFor="reg-role">Account Role</label>
+              <select
+                id="reg-role"
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                className="form-control"
+              >
+                <option value="doctor">Doctor / Clinician</option>
+                <option value="patient">Patient (Portal Access)</option>
+              </select>
+            </div>
+
+            {role === 'doctor' && (
+              <div className="form-field">
+                <label htmlFor="reg-specialty">Medical Specialty (Optional)</label>
+                <input
+                  id="reg-specialty"
+                  type="text"
+                  value={specialty}
+                  onChange={(e) => setSpecialty(e.target.value)}
+                  placeholder="e.g. General Medicine, Pediatrics"
+                  className="form-control"
+                />
+              </div>
+            )}
 
             <div className="form-field">
               <label htmlFor="reg-password">Password (min 8 characters)</label>

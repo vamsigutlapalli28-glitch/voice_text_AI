@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Loader2, LogOut, Save, Settings } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout.jsx';
 import Tilt3DCard from '../components/3d/Tilt3DCard.jsx';
+import VoiceEnrollmentCard from '../components/consultations/VoiceEnrollmentCard.jsx';
 import {
   GEMINI_MODEL_OPTIONS,
   buildSpeechLanguageOptions,
@@ -17,6 +18,8 @@ export default function SettingsPage() {
 
   const [languages, setLanguages] = useState([]);
   const [name, setName] = useState(user?.name || '');
+  const [specialty, setSpecialty] = useState(user?.specialty || '');
+  const [phone, setPhone] = useState(user?.phone || '');
   const [preferredLanguage, setPreferredLanguage] = useState(user?.preferred_language || 'auto');
   const [themePreference, setThemePreference] = useState(user?.theme_preference || 'dark-navy');
   const [defaultModel, setDefaultModel] = useState(normalizeGeminiModel(user?.default_model));
@@ -28,6 +31,8 @@ export default function SettingsPage() {
   useEffect(() => {
     if (user) {
       setName(user.name || '');
+      setSpecialty(user.specialty || '');
+      setPhone(user.phone || '');
       setPreferredLanguage(user.preferred_language || 'auto');
       setThemePreference(user.theme_preference || 'dark-navy');
       setDefaultModel(normalizeGeminiModel(user.default_model));
@@ -53,6 +58,8 @@ export default function SettingsPage() {
     try {
       await updateProfile({
         name,
+        specialty: specialty.trim() || null,
+        phone: phone.trim() || null,
         preferred_language: preferredLanguage,
         theme_preference: themePreference,
         default_model: defaultModel,
@@ -107,6 +114,34 @@ export default function SettingsPage() {
               value={user?.email || ''}
               className="form-control"
             />
+          </div>
+
+          <div className="form-grid">
+            <div className="form-field">
+              <label htmlFor="settings-specialty">Clinical Specialty (Optional)</label>
+              <input
+                id="settings-specialty"
+                type="text"
+                maxLength={120}
+                placeholder="e.g. Internal Medicine"
+                value={specialty}
+                onChange={(e) => setSpecialty(e.target.value)}
+                className="form-control"
+              />
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="settings-phone">Phone Number (Optional)</label>
+              <input
+                id="settings-phone"
+                type="text"
+                maxLength={32}
+                placeholder="+91-98..."
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="form-control"
+              />
+            </div>
           </div>
 
           <div className="form-grid">
@@ -200,6 +235,12 @@ export default function SettingsPage() {
           </button>
         </Tilt3DCard>
       </div>
+
+      {user?.role !== 'patient' && (
+        <div style={{ marginTop: 22 }}>
+          <VoiceEnrollmentCard />
+        </div>
+      )}
     </DashboardLayout>
   );
 }

@@ -31,6 +31,9 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(24), default="doctor", index=True, nullable=False)
+    specialty: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    phone: Mapped[Optional[str]] = mapped_column(String(32), index=True, nullable=True)
     preferred_language: Mapped[str] = mapped_column(String(16), default="auto", nullable=False)
     theme_preference: Mapped[str] = mapped_column(String(32), default="dark-navy", nullable=False)
     default_model: Mapped[str] = mapped_column(String(64), default="gemini-3.5-transcribe", nullable=False)
@@ -55,6 +58,18 @@ class User(Base):
     conversations: Mapped[List["Conversation"]] = relationship(
         "Conversation",
         back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    voice_profile: Mapped[Optional["DoctorVoiceProfile"]] = relationship(
+        "DoctorVoiceProfile",
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    created_consultations: Mapped[List["Consultation"]] = relationship(
+        "Consultation",
+        back_populates="created_by",
+        foreign_keys="Consultation.created_by_user_id",
         cascade="all, delete-orphan",
     )
 
@@ -348,3 +363,391 @@ class SegmentTranslation(Base):
     )
 
     segment: Mapped["ConversationSegment"] = relationship("ConversationSegment", back_populates="translations")
+
+
+class Patient(Base):
+    """Registered patient profile linked to consultations (and optionally a portal user account)."""
+
+    __tablename__ = "patients"
+    __table_args__ = (
+        Index("ix_patients_name_phone", "full_name", "phone"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    linked_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    full_name: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    patient_code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    phone: Mapped[Optional[str]] = mapped_column(String(32), index=True, nullable=True)
+    email: Mapped[Optional[str]] = mapped_column(String(255), index=True, nullable=True)
+    date_of_birth: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    gender: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    preferred_language: Mapped[str] = mapped_column(String(16), default="auto", nullable=False)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    consultations: Mapped[List["Consultation"]] = relationship(
+        "Consultation",
+        back_populates="patient",
+        order_by="Consultation.created_at.desc()",
+    )
+
+
+class DoctorVoiceProfile(Base):
+    """Encrypted SpeechBrain ECAPA-TDNN voiceprint vector for an authenticated doctor."""
+
+    __tablename__ = "doctor_voice_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+    encrypted_embedding: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_dim: Mapped[int] = mapped_column(Integer, default=192, nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), default="speechbrain/spkrec-ecapa-tdnn", nullable=False)
+    model_version: Mapped[str] = mapped_column(String(64), default="ecapa-tdnn-v1", nullable=False)
+    sample_rate: Mapped[int] = mapped_column(Integer, default=16000, nullable=False)
+    duration_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    snr_db: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    rms_level: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    quality_score: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    consent_given: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    consent_version: Mapped[str] = mapped_column(String(32), default="v1.0", nullable=False)
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", index=True, nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    user: Mapped["User"] = relationship("User", back_populates="voice_profile")
+
+
+class Consultation(Base):
+    """Doctor-patient consultation session with review lifecycle, versioning, and patient access state."""
+
+    __tablename__ = "consultations"
+    __table_args__ = (
+        CheckConstraint("duration_seconds IS NULL OR duration_seconds >= 0", name="ck_consult_duration_nonneg"),
+        Index("ix_consultations_creator_created", "created_by_user_id", "created_at"),
+        Index("ix_consultations_patient_status", "patient_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    consultation_code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    patient_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patients.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    created_by_user_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    conversation_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    chief_complaint: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    target_language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    language_mode: Mapped[str] = mapped_column(String(16), default="auto", nullable=False)
+    selected_model: Mapped[str] = mapped_column(String(64), default="gemini-3.5-transcribe", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="recording", index=True, nullable=False)
+    current_stage: Mapped[str] = mapped_column(String(64), default="recording", nullable=False)
+    recording_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    recording_ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    audio_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    audio_deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    audio_retention_policy: Mapped[str] = mapped_column(String(64), default="delete_after_approval", nullable=False)
+    patient_consent_given: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    patient_consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    summary_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    approved_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    shared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    warning_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    raw_diarization_json: Mapped[Optional[Any]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        index=True,
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    patient: Mapped["Patient"] = relationship("Patient", back_populates="consultations")
+    created_by: Mapped["User"] = relationship(
+        "User",
+        back_populates="created_consultations",
+        foreign_keys=[created_by_user_id],
+    )
+    participants: Mapped[List["ConsultationParticipant"]] = relationship(
+        "ConsultationParticipant",
+        back_populates="consultation",
+        cascade="all, delete-orphan",
+        order_by="ConsultationParticipant.id",
+    )
+    segments: Mapped[List["ConsultationSpeakerSegment"]] = relationship(
+        "ConsultationSpeakerSegment",
+        back_populates="consultation",
+        cascade="all, delete-orphan",
+        order_by="ConsultationSpeakerSegment.sequence_number",
+    )
+    match_reviews: Mapped[List["SpeakerMatchReview"]] = relationship(
+        "SpeakerMatchReview",
+        back_populates="consultation",
+        cascade="all, delete-orphan",
+        order_by="SpeakerMatchReview.id",
+    )
+    versions: Mapped[List["TranscriptVersion"]] = relationship(
+        "TranscriptVersion",
+        back_populates="consultation",
+        cascade="all, delete-orphan",
+        order_by="TranscriptVersion.version_number",
+    )
+    audit_logs: Mapped[List["ConsultationAuditLog"]] = relationship(
+        "ConsultationAuditLog",
+        back_populates="consultation",
+        cascade="all, delete-orphan",
+        order_by="ConsultationAuditLog.created_at.desc()",
+    )
+
+
+class ConsultationParticipant(Base):
+    """Doctor, patient, or unknown speaker participant in a consultation."""
+
+    __tablename__ = "consultation_participants"
+    __table_args__ = (
+        UniqueConstraint("consultation_id", "speaker_tag", name="uq_consult_participant_tag"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    consultation_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("consultations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    doctor_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    patient_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("patients.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    speaker_tag: Mapped[str] = mapped_column(String(64), nullable=False)
+    color_hex: Mapped[str] = mapped_column(String(16), default="#38bdf8", nullable=False)
+    joined_at_offset_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    added_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    voice_match_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    consultation: Mapped["Consultation"] = relationship("Consultation", back_populates="participants")
+    segments: Mapped[List["ConsultationSpeakerSegment"]] = relationship(
+        "ConsultationSpeakerSegment",
+        back_populates="participant",
+    )
+
+
+class ConsultationSpeakerSegment(Base):
+    """Chronological diarized and speaker-reconciled turn in a medical consultation."""
+
+    __tablename__ = "consultation_speaker_segments"
+    __table_args__ = (
+        UniqueConstraint("consultation_id", "sequence_number", name="uq_consult_seg_seq"),
+        Index("ix_consult_segments_consult_seq", "consultation_id", "sequence_number"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    consultation_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("consultations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    participant_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("consultation_participants.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    sequence_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    raw_gemini_speaker_label: Mapped[str] = mapped_column(String(64), nullable=False)
+    speaker_role: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    speaker_display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    start_time: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    end_time: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    detected_language: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    detected_language_name: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    original_text: Mapped[str] = mapped_column(Text, nullable=False)
+    romanized_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    translated_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    voice_match_status: Mapped[str] = mapped_column(String(32), default="unmatched", nullable=False)
+    matched_doctor_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    match_confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    is_edited: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    consultation: Mapped["Consultation"] = relationship("Consultation", back_populates="segments")
+    participant: Mapped[Optional["ConsultationParticipant"]] = relationship(
+        "ConsultationParticipant",
+        back_populates="segments",
+    )
+
+
+class SpeakerMatchReview(Base):
+    """Voice identification evidence, confidence score, and manual override history."""
+
+    __tablename__ = "speaker_match_reviews"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    consultation_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("consultations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    segment_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("consultation_speaker_segments.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    chunk_index: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    chunk_start_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    chunk_end_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    candidate_doctor_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    similarity_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    decision: Mapped[str] = mapped_column(String(32), nullable=False)
+    model_version: Mapped[str] = mapped_column(String(64), default="speechbrain/spkrec-ecapa-tdnn", nullable=False)
+    notes: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    consultation: Mapped["Consultation"] = relationship("Consultation", back_populates="match_reviews")
+
+
+class TranscriptVersion(Base):
+    """Immutable original AI transcript + doctor draft and approved snapshot versions."""
+
+    __tablename__ = "transcript_versions"
+    __table_args__ = (
+        UniqueConstraint("consultation_id", "version_number", name="uq_consult_version_num"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    consultation_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("consultations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    edited_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    segments_snapshot_json: Mapped[Any] = mapped_column(JSON, nullable=False)
+    summary_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    change_note: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    consultation: Mapped["Consultation"] = relationship("Consultation", back_populates="versions")
+
+
+class ConsultationAuditLog(Base):
+    """Privacy and clinical review audit log for consultation events and audio disposal."""
+
+    __tablename__ = "consultation_audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    consultation_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("consultations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
+    )
+    actor_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    action: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    details_json: Mapped[Optional[Any]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        index=True,
+        nullable=False,
+    )
+
+    consultation: Mapped[Optional["Consultation"]] = relationship("Consultation", back_populates="audit_logs")

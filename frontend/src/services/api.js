@@ -378,6 +378,161 @@ export async function exportMultilingualConversation(conversationId, format = 't
   triggerBlobDownload(response.data, `${stem}${suffix}`);
 }
 
+// ---------- Doctor Voice Profile & Patient Consultation APIs ----------
+
+export async function fetchMyVoiceProfile() {
+  const response = await apiClient.get('/api/voice-profile/me');
+  return response.data;
+}
+
+export async function enrollMyVoiceProfile({ file, consentGiven, consentVersion = 'v1.0' }) {
+  const formData = new FormData();
+  formData.append('audio_file', file, file.name || 'doctor-enrollment.wav');
+  formData.append('consent_given', consentGiven ? 'true' : 'false');
+  formData.append('consent_version', consentVersion);
+  const response = await apiClient.post('/api/voice-profile/enroll', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 90000,
+  });
+  return response.data;
+}
+
+export async function deleteMyVoiceProfile() {
+  const response = await apiClient.delete('/api/voice-profile/me');
+  return response.data;
+}
+
+export async function fetchEnrolledDoctors() {
+  const response = await apiClient.get('/api/voice-profile/doctors');
+  return response.data;
+}
+
+export async function searchPatients(search = '') {
+  const response = await apiClient.get('/api/patients', { params: { search } });
+  return response.data;
+}
+
+export async function createPatient(payload) {
+  const response = await apiClient.post('/api/patients', payload);
+  return response.data;
+}
+
+export async function fetchConsultations({ search = '', status = 'all' } = {}) {
+  const response = await apiClient.get('/api/consultations', {
+    params: { search, status },
+  });
+  return response.data;
+}
+
+export async function fetchPatientPortalConsultations() {
+  const response = await apiClient.get('/api/consultations/patient-portal');
+  return response.data;
+}
+
+export async function startConsultation(payload) {
+  const response = await apiClient.post('/api/consultations', payload);
+  return response.data;
+}
+
+export async function fetchConsultationDetail(consultationId) {
+  const response = await apiClient.get(`/api/consultations/${consultationId}`);
+  return response.data;
+}
+
+export async function addDoctorMidConsultation(consultationId, payload) {
+  const response = await apiClient.post(
+    `/api/consultations/${consultationId}/participants/add-doctor`,
+    payload
+  );
+  return response.data;
+}
+
+export async function identifyConsultationChunk(
+  consultationId,
+  { file, chunkIndex = 0, startSeconds = null, endSeconds = null }
+) {
+  const formData = new FormData();
+  formData.append('audio_chunk', file, file.name || `chunk-${chunkIndex}.wav`);
+  formData.append('chunk_index', String(chunkIndex));
+  if (startSeconds !== null && startSeconds !== undefined) {
+    formData.append('start_seconds', String(startSeconds));
+  }
+  if (endSeconds !== null && endSeconds !== undefined) {
+    formData.append('end_seconds', String(endSeconds));
+  }
+  const response = await apiClient.post(`/api/consultations/${consultationId}/identify-chunk`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 45000,
+  });
+  return response.data;
+}
+
+export async function completeConsultationRecording(
+  consultationId,
+  { audioBlob, filename = 'consultation.webm', durationSeconds = null, targetLanguage = 'en', languageMode = 'auto' }
+) {
+  const formData = new FormData();
+  formData.append('audio_file', audioBlob, filename);
+  if (durationSeconds !== null && durationSeconds !== undefined) {
+    formData.append('duration_seconds', String(durationSeconds));
+  }
+  if (targetLanguage) {
+    formData.append('target_language', targetLanguage);
+  }
+  if (languageMode) {
+    formData.append('language_mode', languageMode);
+  }
+  const response = await apiClient.post(
+    `/api/consultations/${consultationId}/complete-recording`,
+    formData,
+    {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 180000,
+    }
+  );
+  return response.data;
+}
+
+export async function updateConsultationSegment(consultationId, segmentId, payload) {
+  const response = await apiClient.patch(
+    `/api/consultations/${consultationId}/segments/${segmentId}`,
+    payload
+  );
+  return response.data;
+}
+
+export async function bulkReassignConsultationSpeaker(consultationId, payload) {
+  const response = await apiClient.post(
+    `/api/consultations/${consultationId}/speakers/reassign`,
+    payload
+  );
+  return response.data;
+}
+
+export async function approveConsultation(consultationId, payload) {
+  const response = await apiClient.post(`/api/consultations/${consultationId}/approve`, payload);
+  return response.data;
+}
+
+export async function abandonConsultation(consultationId) {
+  const response = await apiClient.post(`/api/consultations/${consultationId}/abandon`);
+  return response.data;
+}
+
+export async function deleteConsultation(consultationId) {
+  const response = await apiClient.delete(`/api/consultations/${consultationId}`);
+  return response.data;
+}
+
+export async function exportConsultationReport(consultationId, format = 'pdf', code = 'consultation') {
+  const response = await apiClient.get(`/api/consultations/${consultationId}/export`, {
+    params: { format },
+    responseType: 'blob',
+  });
+  const stem = (code || 'consultation').replace(/[^A-Za-z0-9._-]+/g, '-');
+  triggerBlobDownload(response.data, `${stem}.${format}`);
+}
+
 export function extractApiErrorMessage(error) {
   if (!error?.response || error?.code === 'ECONNABORTED' || error?.code === 'ERR_NETWORK') {
     return 'Unable to connect to the server. Please try again.';

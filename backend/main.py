@@ -18,13 +18,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.auth import router as auth_router
+from api.consultations import router as consultations_router
 from api.dashboard import router as dashboard_router
 from api.languages import router as languages_router
 from api.multilingual_assistant import router as multilingual_router
+from api.patients import router as patients_router
 from api.system import router as system_router
 from api.transcription import router as transcription_router
 from api.translation import router as translation_router
 from api.transliteration import router as transliteration_router
+from api.voice_profiles import router as voice_profiles_router
 from config import get_settings
 from services.gemini_service import reset_correlation_id, set_correlation_id
 
@@ -49,6 +52,9 @@ OPENAPI_TAGS = [
     {"name": "Translation", "description": "Online AI transcript translation endpoints."},
     {"name": "Transliteration", "description": "Romanized Indian language phonetic transliteration endpoints."},
     {"name": "Multilingual Assistant", "description": "Multi-speaker diarization, per-segment translation, and conversation management."},
+    {"name": "Patients", "description": "Patient registration, lookup, and linkage for clinical consultations."},
+    {"name": "Voice Profiles", "description": "Encrypted SpeechBrain ECAPA-TDNN doctor voiceprint enrollment and revocation."},
+    {"name": "Consultations", "description": "Doctor-patient consultations, live voice matching, clinical review, and patient portal access."},
     {"name": "Dashboard", "description": "User transcription metrics and usage analytics."},
 ]
 
@@ -188,4 +194,7 @@ app.include_router(languages_router)
 app.include_router(translation_router)
 app.include_router(transliteration_router)
 app.include_router(multilingual_router)
+app.include_router(patients_router)
+app.include_router(voice_profiles_router)
+app.include_router(consultations_router)
 app.include_router(dashboard_router)

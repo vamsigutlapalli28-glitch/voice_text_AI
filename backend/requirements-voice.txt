@@ -1,0 +1,8 @@
+# Optional / Production Speaker Biometrics (SpeechBrain ECAPA-TDNN on CPU)
+# Install alongside requirements.txt on Render or Linux/Python 3.10-3.13 environments:
+#   pip install -r requirements.txt
+#   pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-voice.txt
+torch>=2.2.0
+torchaudio>=2.2.0
+speechbrain>=1.0.2
+numpy>=1.26.0

@@ -48,6 +48,9 @@ def register_user(
         name=payload.name.strip(),
         email=normalized_email,
         password_hash=hash_password(payload.password),
+        role=payload.role,
+        specialty=payload.specialty.strip() if payload.specialty else None,
+        phone=payload.phone.strip() if payload.phone else None,
         default_model=settings.gemini_transcribe_model,
     )
     try:
@@ -159,6 +162,10 @@ def update_current_user_profile(
     """Update profile name, preferred language, theme, or default transcription model."""
     if payload.name is not None:
         current_user.name = payload.name.strip()
+    if payload.specialty is not None:
+        current_user.specialty = payload.specialty.strip() or None
+    if payload.phone is not None:
+        current_user.phone = payload.phone.strip() or None
     if payload.preferred_language is not None:
         current_user.preferred_language = payload.preferred_language.strip().lower()
     if payload.theme_preference is not None:
