@@ -73,15 +73,18 @@ git push -u origin main
 ### Step 2: Deploy Backend & PostgreSQL on Render
 
 1. Open the Render Dashboard and select **New -> Blueprint** (uses `render.yaml`), OR create a **PostgreSQL** database + **Web Service** (`Root Directory: backend`):
-   - **Build Command (standard API)**: `pip install -r requirements.txt`
-   - **Build Command (with SpeechBrain ECAPA-TDNN Doctor Voice Identification on Python 3.10–3.13 / Standard Plan >= 2 GB RAM)**: `pip install -r requirements.txt && pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-voice.txt`
+   - **Python Version**: `3.12.11` (enforced via `.python-version` and `PYTHON_VERSION=3.12.11`)
+   - **Build Command**:
+     `pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-voice.txt && python verify_voice_deps.py`
    - **Start Command**: `alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`
-   - **Health Check Path**: `/api/health`
+   - **Health Check Path**: `/api/health` (and deep component diagnostics at `/api/health/readiness`)
+   - **Instance Sizing**: Standard Plan (minimum **2 GB RAM**) recommended when SpeechBrain ECAPA-TDNN + CPU PyTorch inference is enabled.
 2. Configure Render environment variables:
+   - `PYTHON_VERSION=3.12.11`
    - `APP_ENV=production`
    - `DEBUG=false`
    - `SECRET_KEY=<strong-random-64-char-secret>`
-   - `VOICE_EMBEDDING_KEY=<strong-random-64-char-secret-for-voiceprints>`
+   - `VOICE_EMBEDDING_KEY=<strong-random-64-char-secret-for-voiceprints>` *(Required in production; never silently falls back to SECRET_KEY)*
    - `DATABASE_URL=<Render PostgreSQL Internal Connection String>`
    - `GEMINI_API_KEY=<your-google-gemini-api-key>`
    - `GEMINI_API_VERSION=v1beta`
@@ -89,10 +92,11 @@ git push -u origin main
    - `GEMINI_MODEL=gemini-3.8-flash`
    - `GEMINI_TIMEOUT_SECONDS=120`
    - `MAX_DIARIZATION_DURATION_SECONDS=900` *(15-minute limit for multi-speaker diarization and word timestamps with `gemini-3.5-transcribe`)*
-   - `SPEECHBRAIN_MODEL_SOURCE=speechbrain/spkrec-ecapa-tdnn`
+   - `SPEECHBRAIN_MODEL_SOURCE=speechbrain/spkrec-ecapa-voxceleb`
+   - `SPEECHBRAIN_SAVEDIR=pretrained_models/spkrec-ecapa-voxceleb`
    - `VOICE_MATCH_THRESHOLD=0.68`
    - `VOICE_UNCERTAIN_THRESHOLD=0.56`
-   - `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`
+   - `CORS_ORIGINS=https://voice-text-ai-smym.onrender.com`
 
 ### Step 3: Deploy Frontend on Vercel
 

@@ -65,12 +65,17 @@ async def lifespan(_app: FastAPI):
     settings.resolved_upload_dir.mkdir(parents=True, exist_ok=True)
     settings.resolved_conversation_audio_dir.mkdir(parents=True, exist_ok=True)
     settings.resolved_output_dir.mkdir(parents=True, exist_ok=True)
+    if (settings.app_env or "").strip().lower() == "production" and not settings.voice_embedding_key_configured:
+        logger.warning(
+            "VOICE_EMBEDDING_KEY is missing in production; doctor voiceprint enrollment/matching will be unavailable (HTTP 503)."
+        )
     logger.info(
-        "VoiceText AI backend starting | env=%s | api_version=%s | transcribe_model=%s | text_model=%s | online_only=True",
+        "VoiceText AI backend starting | env=%s | api_version=%s | transcribe_model=%s | text_model=%s | voice_key_configured=%s | online_only=True",
         settings.app_env,
         settings.effective_api_version,
         settings.effective_transcribe_model,
         settings.effective_text_model,
+        settings.voice_embedding_key_configured,
     )
     yield
     logger.info("VoiceText AI backend shutting down")
@@ -91,14 +96,6 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-)
-
 
 @app.middleware("http")
 async def correlation_id_middleware(request: Request, call_next):
@@ -112,6 +109,16 @@ async def correlation_id_middleware(request: Request, call_next):
         return response
     finally:
         reset_correlation_id(token)
+
+
+# Register CORSMiddleware LAST so it runs outermost across all errors, preflights, and rate-limits.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 
 def _error_payload(status_code: int, error_code: str, detail: object) -> dict:

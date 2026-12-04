@@ -30,8 +30,8 @@ class Settings(BaseSettings):
     rate_limit_default: str = "60/minute"
 
     # SpeechBrain Speaker Verification (Doctor Voice ID)
-    speechbrain_model_source: str = "speechbrain/spkrec-ecapa-tdnn"
-    speechbrain_savedir: str = "../model_cache/spkrec_ecapa_tdnn"
+    speechbrain_model_source: str = "speechbrain/spkrec-ecapa-voxceleb"
+    speechbrain_savedir: str = "../pretrained_models/spkrec-ecapa-voxceleb"
     voice_enrollment_min_seconds: float = Field(default=10.0, ge=3.0, le=30.0)
     voice_enrollment_max_seconds: float = Field(default=15.0, ge=5.0, le=60.0)
     voice_match_threshold: float = Field(default=0.68, ge=0.2, le=0.99)
@@ -72,8 +72,13 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> List[str]:
-        """Parse comma-separated CORS origins into a clean list."""
-        return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
+        """Parse comma-separated CORS origins into a clean list (ensuring production frontend origin)."""
+        origins = [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
+        if (self.app_env or "").strip().lower() == "production":
+            prod_frontend = "https://voice-text-ai-smym.onrender.com"
+            if prod_frontend not in origins:
+                origins.append(prod_frontend)
+        return origins
 
     @property
     def max_upload_size_bytes(self) -> int:
@@ -114,6 +119,12 @@ class Settings(BaseSettings):
         return bool(key) and key != "your-gemini-api-key-here"
 
     @property
+    def voice_embedding_key_configured(self) -> bool:
+        """Return True if dedicated VOICE_EMBEDDING_KEY is configured (required in production)."""
+        key = (self.voice_embedding_key or "").strip()
+        return bool(key) and key != "replace-with-voice-embedding-key"
+
+    @property
     def effective_api_version(self) -> str:
         """Return validated Google Gemini REST API version (defaulting to v1beta)."""
         version = (self.gemini_api_version or "").strip().strip('"').strip("'").lower()
@@ -131,6 +142,14 @@ class Settings(BaseSettings):
         configured = (self.gemini_model or "").strip().strip('"').strip("'") or "gemini-3.8-flash"
         if "transcribe" in configured.lower():
             return "gemini-3.8-flash"
+        return configured
+
+    @property
+    def effective_speechbrain_model_source(self) -> str:
+        """Return valid HuggingFace SpeechBrain ECAPA model identifier (auto-remaps invalid repo typo)."""
+        configured = (self.speechbrain_model_source or "").strip().strip('"').strip("'")
+        if not configured or configured == "speechbrain/spkrec-ecapa-tdnn":
+            return "speechbrain/spkrec-ecapa-voxceleb"
         return configured
 
 

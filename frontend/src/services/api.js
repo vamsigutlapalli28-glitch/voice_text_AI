@@ -1,6 +1,20 @@
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+export function resolveApiBaseUrl() {
+  const configured = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (configured) {
+    return configured;
+  }
+  if (typeof window !== 'undefined') {
+    const hostname = (window.location?.hostname || '').toLowerCase();
+    if (hostname && hostname !== 'localhost' && hostname !== '127.0.0.1') {
+      return 'https://voice-text-ai-dh6i.onrender.com';
+    }
+  }
+  return 'http://localhost:8000';
+}
+
+const API_BASE_URL = resolveApiBaseUrl();
 const TOKEN_STORAGE_KEY = 'voicetext_access_token';
 
 export const apiClient = axios.create({
@@ -47,7 +61,7 @@ export async function fetchSupportedLanguages(search = '') {
   return response.data;
 }
 
-const AUTH_TIMEOUT_MS = 15000;
+const AUTH_TIMEOUT_MS = 45000;
 
 export async function registerAccount({ name, email, password }) {
   const response = await apiClient.post(
@@ -534,29 +548,47 @@ export async function exportConsultationReport(consultationId, format = 'pdf', c
 }
 
 export function extractApiErrorMessage(error) {
-  if (!error?.response || error?.code === 'ECONNABORTED' || error?.code === 'ERR_NETWORK') {
-    return 'Unable to connect to the server. Please try again.';
+  if (error?.code === 'ECONNABORTED' || /timeout/i.test(error?.message || '')) {
+    return 'Request timed out while waiting for the server. Please try again with a shorter clip or wait for cold start to finish.';
   }
+  if (!error?.response) {
+    if (error?.code === 'ERR_NETWORK' || error?.message === 'Network Error') {
+      return 'Unable to connect to the server. Please try again.';
+    }
+    return error?.message || 'Unable to connect to the server. Please try again.';
+  }
+
   const status = error.response.status;
-  if (error?.response?.data?.detail) {
-    const detail = error.response.data.detail;
-    if (typeof detail === 'string') {
+  const data = error.response.data;
+
+  if (data?.detail) {
+    const detail = data.detail;
+    if (typeof detail === 'string' && detail.trim()) {
       return detail;
     }
-    if (Array.isArray(detail)) {
+    if (Array.isArray(detail) && detail.length > 0) {
       return detail
         .map((item) => (item.msg || JSON.stringify(item)).replace(/^Value error,\s*/i, ''))
         .join(', ');
     }
   }
-  if (status === 504) {
-    return 'The request timed out while waiting for the AI service. Please try again.';
+  if (typeof data?.message === 'string' && data.message.trim()) {
+    return data.message;
   }
-  if (status === 502 || status === 503) {
-    return 'AI transcription service is temporarily unavailable. Please try again shortly.';
+  if (status === 504) {
+    return 'Gateway timeout (504): The server took too long to process this request. Please try again.';
+  }
+  if (status === 503) {
+    return 'Service unavailable (503): AI or voice recognition dependency is currently unavailable or warming up.';
+  }
+  if (status === 502) {
+    return 'Bad gateway (502): Upstream AI provider returned a temporary error. Please try again shortly.';
+  }
+  if (status >= 500) {
+    return `Server error (HTTP ${status}): The backend encountered an error while processing your request.`;
   }
   if (error?.message) {
     return error.message;
   }
-  return 'An unexpected network or server error occurred.';
+  return `Request failed with HTTP ${status}.`;
 }

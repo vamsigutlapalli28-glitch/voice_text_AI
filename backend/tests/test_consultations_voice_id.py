@@ -613,3 +613,155 @@ def test_failed_and_abandoned_consultations_purge_temporary_audio(tmp_path: Path
                 assert db.query(Consultation).filter(Consultation.id == c2["id"]).first().status == "abandoned"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_production_voice_key_enforcement_readiness_and_gemini_partial_success(tmp_path: Path) -> None:
+    """
+    Verify:
+    1. Production mode rejects missing VOICE_EMBEDDING_KEY cleanly with 503 (never falls back to SECRET_KEY).
+    2. /api/health and /api/health/readiness report component statuses cleanly without secrets.
+    3. Gemini 503 on secondary text translation preserves successful transcription with partial-success warning.
+    """
+    _engine, SessionLocal = _create_isolated_db(tmp_path)
+    prod_settings = Settings(
+        _env_file=None,
+        app_env="production",
+        secret_key="prod-jwt-secret-key",
+        voice_embedding_key="",  # Explicitly missing in production
+        gemini_api_key="AIzaSyProdPartialTestKey000",
+        gemini_api_version="v1beta",
+        gemini_max_retries=0,
+        temp_upload_dir=str(tmp_path / "uploads"),
+        private_audio_dir=str(tmp_path / "private"),
+        output_dir=str(tmp_path / "outputs"),
+    )
+    for d in (prod_settings.resolved_upload_dir, prod_settings.resolved_conversation_audio_dir, prod_settings.resolved_output_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    def _override_db():
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        has_inline_audio = any(
+            isinstance(part, dict) and ("inlineData" in part or "inline_data" in part)
+            for content in body.get("contents", [])
+            for part in content.get("parts", [])
+        )
+        if has_inline_audio:
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {
+                                        "audioTranscription": {
+                                            "text": "నాకు జ్వరం ఉంది.",
+                                            "languageCode": "te-IN",
+                                            "speakerLabel": "spk_1",
+                                            "startOffset": "0.0s",
+                                            "endOffset": "3.0s",
+                                        }
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        # Simulate transient 503 outage for secondary translation/romanization
+        return httpx.Response(503, json={"error": {"message": "Temporarily unavailable"}})
+
+    from google import genai
+    from google.genai import types
+
+    partial_gemini = genai.Client(
+        api_key="AIzaSyProdPartialTestKey000",
+        http_options=types.HttpOptions(
+            api_version="v1beta",
+            httpx_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        ),
+    )
+
+    app.dependency_overrides[get_settings] = lambda: prod_settings
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_client_factory] = lambda: (lambda _s: partial_gemini)
+    app.dependency_overrides[get_voice_extractor_factory] = lambda: (lambda _s: DeterministicFrequencyExtractor())
+
+    try:
+        with TestClient(app) as client:
+            health = client.get("/api/health").json()
+            assert health["status"] == "healthy"
+            assert health["voice_embedding_key_configured"] is False
+            assert health["voice_identification_ready"] is False
+            assert "pytorch_available" in health
+            assert "speechbrain_available" in health
+
+            readiness = client.get("/api/health/readiness").json()
+            assert readiness["backend_status"] == "healthy"
+            assert readiness["voice_status"] in {"degraded", "unavailable"}
+            assert "voice_embedding_key_configured" in readiness
+
+            dr = _register_and_auth(client, name="Dr. Elena", email="elena@clinic.org", role="doctor")
+            r_missing_key = client.post(
+                "/api/voice-profile/enroll",
+                headers=dr["headers"],
+                data={"consent_given": "true"},
+                files={"audio_file": ("voice.wav", _make_speech_like_wav(11.0), "audio/wav")},
+            )
+            assert r_missing_key.status_code == 503
+            assert "VOICE_EMBEDDING_KEY" in r_missing_key.json()["detail"]
+
+            # Enable VOICE_EMBEDDING_KEY cleanly for consultation partial-success check
+            prod_settings.voice_embedding_key = "dedicated-production-voiceprint-key"
+            pt = client.post("/api/patients", headers=dr["headers"], json={"full_name": "Sita Devi"}).json()
+            consult = client.post(
+                "/api/consultations",
+                headers=dr["headers"],
+                json={"patient_id": pt["id"], "target_language": "en", "patient_consent_given": True},
+            ).json()
+
+            res = client.post(
+                f"/api/consultations/{consult['id']}/complete-recording",
+                headers=dr["headers"],
+                data={"duration_seconds": "4.0", "target_language": "en"},
+                files={"audio_file": ("clip.wav", _make_multi_speaker_wav(), "audio/wav")},
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["status"] == "pending_review"
+            assert len(body["segments"]) == 1
+            assert body["segments"][0]["original_text"] == "నాకు జ్వరం ఉంది."
+            assert "translation failed" in (body["warning_message"] or "").lower()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_speechbrain_voxceleb_resolution_and_prod_cors_origins() -> None:
+    """Verify nonexistent spkrec-ecapa-tdnn remaps to spkrec-ecapa-voxceleb, resolves local cache, and allows Render frontend CORS."""
+    from services.voice_embedding_service import SpeechBrainEcapaExtractor
+
+    stale_settings = Settings(
+        _env_file=None,
+        app_env="production",
+        speechbrain_model_source="speechbrain/spkrec-ecapa-tdnn",
+        cors_origins="https://custom.example.com",
+    )
+    assert stale_settings.effective_speechbrain_model_source == "speechbrain/spkrec-ecapa-voxceleb"
+    assert "https://voice-text-ai-smym.onrender.com" in stale_settings.cors_origins_list
+    assert "https://custom.example.com" in stale_settings.cors_origins_list
+
+    extractor = SpeechBrainEcapaExtractor(stale_settings)
+    assert extractor.model_name == "speechbrain/spkrec-ecapa-voxceleb"
+    diag = SpeechBrainEcapaExtractor.get_runtime_diagnostics(stale_settings)
+    assert diag["voice_model_source"] == "speechbrain/spkrec-ecapa-voxceleb"
+    assert diag["voice_model_cache_ready"] is True
+
+

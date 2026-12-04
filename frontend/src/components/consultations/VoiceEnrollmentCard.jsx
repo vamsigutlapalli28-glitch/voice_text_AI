@@ -118,6 +118,7 @@ export default function VoiceEnrollmentCard({ onStatusChange = null }) {
 
   const handleEnrollSubmit = async (event) => {
     event.preventDefault();
+    if (submitting) return;
     setError('');
     setNotice('');
 
@@ -129,6 +130,16 @@ export default function VoiceEnrollmentCard({ onStatusChange = null }) {
       setError('Record a 10-15 second voice sample or select a WAV audio file first.');
       return;
     }
+    if (
+      recordedFile.durationSeconds !== null &&
+      recordedFile.durationSeconds !== undefined &&
+      recordedFile.durationSeconds < 10.0
+    ) {
+      setError(
+        `Recording is only ${recordedFile.durationSeconds.toFixed(1)}s. Record at least 10 seconds of clear speech.`
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -136,18 +147,24 @@ export default function VoiceEnrollmentCard({ onStatusChange = null }) {
         file: recordedFile.file,
         consentGiven: true,
       });
+      if (!updated?.enrolled) {
+        setError('Voice enrollment did not complete cleanly. Please retry.');
+        return;
+      }
       setProfile(updated);
       onStatusChange?.(updated);
       setRecordedFile(null);
       setNotice('Encrypted voiceprint profile saved. Your raw enrollment recording was discarded immediately.');
     } catch (err) {
       setError(extractApiErrorMessage(err));
+      setNotice('');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleRevokeDelete = async () => {
+    if (deleting) return;
     setError('');
     setNotice('');
     setDeleting(true);

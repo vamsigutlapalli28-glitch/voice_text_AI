@@ -584,7 +584,7 @@ def process_live_identification_chunk(
             or (match_result.candidates[0].doctor_user_id if match_result.candidates else None),
             similarity_score=match_result.confidence,
             decision=match_result.decision,
-            model_version=getattr(extractor, "model_version", "speechbrain/spkrec-ecapa-tdnn"),
+            model_version=getattr(extractor, "model_version", "speechbrain/spkrec-ecapa-voxceleb"),
             notes=match_result.reason[:255],
         )
     )
@@ -812,6 +812,8 @@ async def complete_consultation_recording(
         }
 
         created_segments: List[ConsultationSpeakerSegment] = []
+        translation_failures = 0
+        romanization_failures = 0
         for idx, parsed_seg in enumerate(parsed.segments):
             match_res = segment_match_results[idx]
             raw_lbl = parsed_seg.speaker_label
@@ -908,6 +910,7 @@ async def complete_consultation_recording(
                         translated_text = t_res.translated_text
                     except Exception:  # noqa: BLE001
                         translated_text = None
+                        translation_failures += 1
 
             if det_code and det_code.lower() in ROMANIZATION_LANGUAGE_SPECS:
                 try:
@@ -920,6 +923,7 @@ async def complete_consultation_recording(
                     romanized_text = r_res.romanized_text
                 except Exception:  # noqa: BLE001
                     romanized_text = None
+                    romanization_failures += 1
 
             seg_row = ConsultationSpeakerSegment(
                 consultation_id=consult.id,
@@ -955,7 +959,7 @@ async def complete_consultation_recording(
                         or (match_res.candidates[0].doctor_user_id if match_res.candidates else None),
                         similarity_score=match_res.confidence,
                         decision=match_res.decision,
-                        model_version=getattr(extractor, "model_version", "speechbrain/spkrec-ecapa-tdnn"),
+                        model_version=getattr(extractor, "model_version", "speechbrain/spkrec-ecapa-voxceleb"),
                         notes=match_res.reason[:255],
                     )
                 )
@@ -972,6 +976,15 @@ async def complete_consultation_recording(
                 change_note="Initial Gemini diarized transcript with voice identity reconciliation",
             )
         )
+
+        if translation_failures > 0:
+            warnings.append(
+                f"Transcription succeeded, but translation failed for {translation_failures} turn(s) due to temporary Gemini availability."
+            )
+        if romanization_failures > 0:
+            warnings.append(
+                f"Romanized transliteration could not complete for {romanization_failures} turn(s); original transcript was preserved."
+            )
 
         combined_warnings = [w for w in [parsed.warning_message, *warnings] if w]
         consult.warning_message = " | ".join(dict.fromkeys(combined_warnings)) if combined_warnings else None

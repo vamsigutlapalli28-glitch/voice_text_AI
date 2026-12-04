@@ -30,12 +30,15 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Temporary uploads and generated outputs
+# Temporary uploads, model caches, and generated outputs
 uploads/*
 !uploads/.gitkeep
 private_audio/*
 outputs/*
 !outputs/.gitkeep
+pretrained_models/
+backend/model_cache/
+model_cache/
 
 # IDE / OS
 .vscode/

@@ -12,10 +12,15 @@ services:
     name: voicetext-ai-api
     runtime: python
     rootDir: backend
-    buildCommand: pip install -r requirements.txt
+    buildCommand: >-
+      pip install --no-cache-dir -r requirements.txt &&
+      pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-voice.txt &&
+      python verify_voice_deps.py
     startCommand: alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.11"
       - key: APP_ENV
         value: production
       - key: DEBUG
@@ -45,13 +50,15 @@ services:
       - key: GEMINI_TIMEOUT_SECONDS
         value: "120"
       - key: CORS_ORIGINS
-        sync: false
+        value: https://voice-text-ai-smym.onrender.com
       - key: MAX_UPLOAD_SIZE_MB
         value: "25"
       - key: MAX_DIARIZATION_DURATION_SECONDS
         value: "900"
       - key: SPEECHBRAIN_MODEL_SOURCE
-        value: speechbrain/spkrec-ecapa-tdnn
+        value: speechbrain/spkrec-ecapa-voxceleb
+      - key: SPEECHBRAIN_SAVEDIR
+        value: pretrained_models/spkrec-ecapa-voxceleb
       - key: VOICE_MATCH_THRESHOLD
         value: "0.68"
       - key: VOICE_UNCERTAIN_THRESHOLD

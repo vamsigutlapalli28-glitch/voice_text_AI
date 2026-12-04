@@ -95,6 +95,7 @@ function DoctorConsultationsWorkspace() {
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
   const startedAtRef = useRef(0);
+  const startingRef = useRef(false);
 
   const languageOptions = useMemo(() => buildSpeechLanguageOptions(languages), [languages]);
 
@@ -175,19 +176,24 @@ function DoctorConsultationsWorkspace() {
   };
 
   const handleStartConsultationRecording = async () => {
+    if (isRecording || processingUpload || startingRef.current) return;
+    startingRef.current = true;
     setError('');
     setNotice('');
     setLiveMatches([]);
 
     if (!selectedPatient) {
+      startingRef.current = false;
       setError('Please select or register a patient before starting.');
       return;
     }
     if (!consentChecked) {
+      startingRef.current = false;
       setError('Please confirm patient recording consent before starting.');
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      startingRef.current = false;
       setError('Live browser microphone capture is unavailable. Use prerecorded upload instead.');
       return;
     }
@@ -204,6 +210,7 @@ function DoctorConsultationsWorkspace() {
       });
       setActiveConsultation(createdConsult);
     } catch (err) {
+      startingRef.current = false;
       setError(extractApiErrorMessage(err));
       return;
     }
@@ -251,6 +258,8 @@ function DoctorConsultationsWorkspace() {
       });
     } catch {
       setError('Microphone permission failed. Consultation created; you may upload audio or abandon it.');
+    } finally {
+      startingRef.current = false;
     }
   };
 
@@ -313,6 +322,7 @@ function DoctorConsultationsWorkspace() {
   };
 
   const handleStartAndUploadFile = async () => {
+    if (processingUpload) return;
     setError('');
     setNotice('');
     if (!selectedPatient) {
@@ -348,6 +358,7 @@ function DoctorConsultationsWorkspace() {
       setNotice('Consultation processed. Review speakers and click Approve & Save.');
       loadHistory();
     } catch (err) {
+      setNotice('');
       setError(extractApiErrorMessage(err));
     } finally {
       setProcessingUpload(false);

@@ -23,6 +23,7 @@ from services.voice_embedding_service import (
     encrypt_embedding,
     get_voice_embedding_extractor,
     validate_enrollment_audio,
+    validate_voice_encryption_key_configured,
 )
 
 router = APIRouter(prefix="/api/voice-profile", tags=["Voice Profiles"])
@@ -96,6 +97,8 @@ async def enroll_doctor_voice_profile(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Explicit doctor biometric voiceprint consent is required before enrollment.",
         )
+
+    validate_voice_encryption_key_configured(settings)
 
     raw_bytes = await audio_file.read()
     max_bytes = min(settings.max_upload_size_bytes, 15 * 1024 * 1024)

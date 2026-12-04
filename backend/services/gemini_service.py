@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
+import random
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
@@ -232,6 +233,18 @@ def map_gemini_exception(
                 detail="Online Gemini AI request timed out. Please try again with a shorter clip.",
             )
 
+        if code == 503:
+            logger.warning(
+                "Gemini 503 service unavailable | cid=%s | op=%s | model=%s",
+                cid,
+                operation,
+                model_label,
+            )
+            return HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Online Gemini AI service is temporarily unavailable (503). Please try again shortly.",
+            )
+
         logger.error("Gemini upstream API error | cid=%s | op=%s | model=%s | code=%s", cid, operation, model_label, code)
         return HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -315,7 +328,13 @@ def _call_with_retry(
         except Exception as exc:
             if attempt < max_retries and _is_retryable_exception(exc):
                 hint_delay = _extract_retry_delay_seconds(exc) if base_delay > 0 else None
-                delay = hint_delay if hint_delay is not None else min(5.0, base_delay * (2 ** attempt))
+                if hint_delay is not None:
+                    delay = hint_delay
+                elif base_delay > 0:
+                    exp_delay = min(6.0, base_delay * (2 ** attempt))
+                    delay = round(exp_delay * random.uniform(0.75, 1.25), 3)
+                else:
+                    delay = 0.0
                 logger.warning(
                     "Retrying Gemini call | cid=%s | op=%s | model=%s | attempt=%d/%d | delay=%.2fs | err=%s",
                     correlation_id,

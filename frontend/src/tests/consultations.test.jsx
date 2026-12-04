@@ -269,4 +269,31 @@ describe('Doctor-Patient Consultation & Voice Profile UI', () => {
       expect(apiService.exportConsultationReport).toHaveBeenCalledWith(77, 'pdf', 'CON-20261204-ABCD1')
     );
   });
+
+  it('distinguishes backend 503 errors, timeouts, and network errors accurately in extractApiErrorMessage', () => {
+    expect(
+      apiService.extractApiErrorMessage({
+        code: 'ECONNABORTED',
+        message: 'timeout of 90000ms exceeded',
+      })
+    ).toMatch(/timed out/i);
+
+    expect(
+      apiService.extractApiErrorMessage({
+        response: {
+          status: 503,
+          data: { detail: 'VOICE_EMBEDDING_KEY is not configured in production.' },
+        },
+      })
+    ).toBe('VOICE_EMBEDDING_KEY is not configured in production.');
+
+    expect(
+      apiService.extractApiErrorMessage({
+        code: 'ERR_NETWORK',
+        message: 'Network Error',
+      })
+    ).toMatch(/Unable to connect to the server/i);
+
+    expect(apiService.resolveApiBaseUrl()).toMatch(/^http:\/\/localhost:8000$|^https:\/\/voice-text-ai-dh6i\.onrender\.com$/);
+  });
 });

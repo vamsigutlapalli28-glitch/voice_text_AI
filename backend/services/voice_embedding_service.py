@@ -12,7 +12,8 @@ import shutil
 import struct
 import subprocess
 import tempfile
-from typing import Callable, List, Optional, Protocol, Sequence, Tuple
+import threading
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 import wave
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -81,9 +82,26 @@ class VoiceEmbeddingExtractor(Protocol):
         ...
 
 
+def validate_voice_encryption_key_configured(settings: Settings) -> None:
+    """Reject missing VOICE_EMBEDDING_KEY in production cleanly instead of falling back to SECRET_KEY."""
+    dedicated_key = (settings.voice_embedding_key or "").strip()
+    is_prod = (settings.app_env or "").strip().lower() == "production"
+    if not dedicated_key or dedicated_key == "replace-with-voice-embedding-key":
+        if is_prod:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "VOICE_EMBEDDING_KEY is not configured in production. "
+                    "Configure VOICE_EMBEDDING_KEY on Render before enrolling or matching doctor voices."
+                ),
+            )
+
+
 def derive_fernet_key(settings: Settings) -> bytes:
-    """Derive a valid 32-byte URL-safe Fernet key from dedicated voice key or SECRET_KEY."""
-    raw_secret = (settings.voice_embedding_key or "").strip() or settings.secret_key
+    """Derive a valid 32-byte URL-safe Fernet key from VOICE_EMBEDDING_KEY (dev fallback to SECRET_KEY only)."""
+    validate_voice_encryption_key_configured(settings)
+    dedicated_key = (settings.voice_embedding_key or "").strip()
+    raw_secret = dedicated_key if dedicated_key else settings.secret_key
     digest = hashlib.sha256(f"voicetext-voiceprint-v1:{raw_secret}".encode("utf-8")).digest()
     return base64.urlsafe_b64encode(digest)
 
@@ -267,6 +285,23 @@ def decode_audio_bytes_to_pcm(
         return _decode_wav_bytes(raw_bytes, target_rate=target_rate)
     if ext == "wav":
         return _decode_wav_bytes(raw_bytes, target_rate=target_rate)
+
+    # Try soundfile directly for FLAC/OGG/WAV variants when installed in voice runtime
+    try:
+        import soundfile as sf  # type: ignore
+
+        data, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=True)
+        mono = [float(sum(row) / len(row)) for row in data]
+        duration_seconds = len(mono) / float(sr) if sr > 0 else 0.0
+        if mono and sr > 0:
+            return DecodedPcmAudio(
+                samples=_resample_linear(mono, int(sr), target_rate),
+                sample_rate=target_rate,
+                duration_seconds=duration_seconds,
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
     wav_bytes = _convert_to_wav_with_ffmpeg(raw_bytes, ext or "webm")
     return _decode_wav_bytes(wav_bytes, target_rate=target_rate)
 
@@ -394,71 +429,40 @@ def validate_enrollment_audio(
 
 
 class SpeechBrainEcapaExtractor:
-    """Lazy-loading SpeechBrain ECAPA-TDNN speaker embedding extractor (zero fake fallbacks)."""
+    """Thread-safe lazy-loading SpeechBrain ECAPA-TDNN speaker embedding extractor (zero fake fallbacks)."""
 
     _cached_classifier = None
     _cached_source: Optional[str] = None
+    _last_load_error: Optional[str] = None
+    _model_lock = threading.Lock()
 
     def __init__(self, settings: Settings) -> None:
-        self.model_name = settings.speechbrain_model_source
-        self.model_version = "ecapa-tdnn-v1"
+        self.model_name = settings.effective_speechbrain_model_source
+        self.model_version = "ecapa-voxceleb-v1"
         self.savedir = self._resolve_savedir(settings)
 
     @staticmethod
     def _resolve_savedir(settings: Settings) -> Path:
+        backend_dir = Path(__file__).resolve().parent.parent
+        local_repo_weights = (backend_dir.parent / "pretrained_models" / "spkrec-ecapa-voxceleb").resolve()
+        if (local_repo_weights / "hyperparams.yaml").exists():
+            return local_repo_weights
+
         raw = Path(settings.speechbrain_savedir)
-        if raw.is_absolute():
-            return raw
-        return (Path(__file__).resolve().parent.parent / raw).resolve()
+        candidate = raw if raw.is_absolute() else (backend_dir / raw).resolve()
+        return candidate
 
-    def _load_classifier(self):
-        if (
-            SpeechBrainEcapaExtractor._cached_classifier is not None
-            and SpeechBrainEcapaExtractor._cached_source == self.model_name
-        ):
-            return SpeechBrainEcapaExtractor._cached_classifier
-
+    @staticmethod
+    def is_torch_available() -> bool:
         try:
             import torch  # noqa: F401
-        except Exception as exc:  # noqa: BLE001
-            raise VoiceModelUnavailableError(
-                "PyTorch is not installed in this backend environment. "
-                "Install requirements-voice.txt to enable SpeechBrain ECAPA-TDNN speaker verification."
-            ) from exc
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
+    @staticmethod
+    def is_speechbrain_available() -> bool:
         try:
-            try:
-                from speechbrain.inference.speaker import EncoderClassifier
-            except ImportError:
-                from speechbrain.pretrained import EncoderClassifier  # type: ignore
-        except Exception as exc:  # noqa: BLE001
-            raise VoiceModelUnavailableError(
-                "SpeechBrain is not installed in this backend environment. "
-                "Install requirements-voice.txt to enable SpeechBrain ECAPA-TDNN speaker verification."
-            ) from exc
-
-        try:
-            self.savedir.mkdir(parents=True, exist_ok=True)
-            classifier = EncoderClassifier.from_hparams(
-                source=self.model_name,
-                savedir=str(self.savedir),
-                run_opts={"device": "cpu"},
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed to initialize SpeechBrain model '%s': %s", self.model_name, type(exc).__name__)
-            raise VoiceModelUnavailableError(
-                f"Unable to load SpeechBrain model '{self.model_name}'. "
-                "Ensure network/model cache access for speaker recognition weights."
-            ) from exc
-
-        SpeechBrainEcapaExtractor._cached_classifier = classifier
-        SpeechBrainEcapaExtractor._cached_source = self.model_name
-        return classifier
-
-    def is_available(self) -> bool:
-        """Return True if PyTorch and SpeechBrain runtime packages are importable."""
-        try:
-            import torch  # noqa: F401
             try:
                 from speechbrain.inference.speaker import EncoderClassifier  # noqa: F401
             except ImportError:
@@ -467,13 +471,104 @@ class SpeechBrainEcapaExtractor:
         except Exception:  # noqa: BLE001
             return False
 
+    @classmethod
+    def get_runtime_diagnostics(cls, settings: Settings) -> Dict[str, Any]:
+        """Inspect voice AI runtime and cache state without triggering model downloads."""
+        torch_ok = cls.is_torch_available()
+        sb_ok = cls.is_speechbrain_available()
+        model_source = settings.effective_speechbrain_model_source
+        savedir = cls._resolve_savedir(settings)
+        cache_ready = savedir.exists() and (any(savedir.glob("*.ckpt")) or (savedir / "hyperparams.yaml").exists())
+        loaded = cls._cached_classifier is not None and cls._cached_source == model_source
+        return {
+            "pytorch_available": torch_ok,
+            "speechbrain_available": sb_ok,
+            "voice_model_loaded": loaded,
+            "voice_model_cache_ready": cache_ready,
+            "voice_model_source": model_source,
+            "last_load_error": cls._last_load_error,
+        }
+
+    def _load_classifier(self):
+        with SpeechBrainEcapaExtractor._model_lock:
+            if (
+                SpeechBrainEcapaExtractor._cached_classifier is not None
+                and SpeechBrainEcapaExtractor._cached_source == self.model_name
+            ):
+                return SpeechBrainEcapaExtractor._cached_classifier
+
+            try:
+                import torch
+            except Exception as exc:  # noqa: BLE001
+                err = f"PyTorch unavailable ({type(exc).__name__})."
+                SpeechBrainEcapaExtractor._last_load_error = err
+                raise VoiceModelUnavailableError(
+                    "PyTorch is not installed in this backend environment. "
+                    "Install CPU PyTorch and requirements-voice.txt to enable SpeechBrain ECAPA-TDNN speaker verification."
+                ) from exc
+
+            try:
+                import torchaudio  # noqa: F401
+                if not hasattr(torchaudio, "list_audio_backends"):
+                    # Compatibility shim only if torchaudio >=2.9 is installed unintentionally
+                    torchaudio.list_audio_backends = lambda: ["soundfile"]  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                pass
+
+            try:
+                try:
+                    from speechbrain.inference.speaker import EncoderClassifier
+                except ImportError:
+                    from speechbrain.pretrained import EncoderClassifier  # type: ignore
+            except Exception as exc:  # noqa: BLE001
+                err = f"SpeechBrain unavailable ({type(exc).__name__})."
+                SpeechBrainEcapaExtractor._last_load_error = err
+                raise VoiceModelUnavailableError(
+                    "SpeechBrain is not installed in this backend environment. "
+                    "Install requirements-voice.txt to enable SpeechBrain ECAPA-TDNN speaker verification."
+                ) from exc
+
+            try:
+                self.savedir.mkdir(parents=True, exist_ok=True)
+                classifier = EncoderClassifier.from_hparams(
+                    source=self.model_name,
+                    savedir=str(self.savedir),
+                    run_opts={"device": "cpu"},
+                )
+                classifier.eval()
+            except Exception as exc:  # noqa: BLE001
+                safe_msg = str(exc).replace("\n", " ")[:180]
+                err = f"{type(exc).__name__}: {safe_msg}" if safe_msg else type(exc).__name__
+                SpeechBrainEcapaExtractor._last_load_error = err
+                logger.warning("Failed to initialize SpeechBrain model '%s': %s", self.model_name, err)
+                raise VoiceModelUnavailableError(
+                    f"Unable to load SpeechBrain model '{self.model_name}' ({err}). "
+                    "Verify HuggingFace access, compatible torch/torchaudio/huggingface_hub pins, and CPU RAM capacity."
+                ) from exc
+
+            SpeechBrainEcapaExtractor._cached_classifier = classifier
+            SpeechBrainEcapaExtractor._cached_source = self.model_name
+            SpeechBrainEcapaExtractor._last_load_error = None
+            logger.info("SpeechBrain ECAPA-TDNN initialized cleanly on CPU | savedir=%s", self.savedir)
+            return classifier
+
+    def is_available(self) -> bool:
+        """Return True if PyTorch and SpeechBrain runtime packages are importable."""
+        return self.is_torch_available() and self.is_speechbrain_available()
+
     def extract_embedding(
         self,
         samples: Sequence[float],
         sample_rate: int = TARGET_SAMPLE_RATE,
     ) -> ExtractedVoiceEmbedding:
         """Run SpeechBrain ECAPA-TDNN encode_batch and return L2-normalized vector."""
-        import torch
+        try:
+            import torch
+        except Exception as exc:  # noqa: BLE001
+            raise VoiceModelUnavailableError(
+                "PyTorch is not installed in this backend environment. "
+                "Install requirements-voice.txt to enable SpeechBrain speaker verification."
+            ) from exc
 
         classifier = self._load_classifier()
         if sample_rate != TARGET_SAMPLE_RATE:
@@ -481,10 +576,17 @@ class SpeechBrainEcapaExtractor:
         if not samples:
             raise AudioQualityError("Empty audio buffer passed to voice embedding extractor.")
 
-        tensor = torch.tensor(list(samples), dtype=torch.float32).unsqueeze(0)
-        with torch.no_grad():
-            emb = classifier.encode_batch(tensor)
-        flat = emb.squeeze().detach().cpu().tolist()
+        try:
+            tensor = torch.tensor(list(samples), dtype=torch.float32).unsqueeze(0)
+            with torch.no_grad():
+                emb = classifier.encode_batch(tensor)
+            flat = emb.squeeze().detach().cpu().tolist()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("SpeechBrain encode_batch failed: %s", type(exc).__name__)
+            raise VoiceModelUnavailableError(
+                f"SpeechBrain speaker inference failed ({type(exc).__name__})."
+            ) from exc
+
         if isinstance(flat, float):
             flat = [flat]
         normalized = normalize_vector([float(v) for v in flat])
