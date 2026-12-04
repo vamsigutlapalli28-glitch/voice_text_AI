@@ -239,7 +239,7 @@ function DoctorConsultationsWorkspace() {
       }, 250);
 
       // Parallel PCM WAV chunk tap for provisional speaker matching without stopping MediaRecorder
-      pcmTapRef.current = startPcmStreamCapture(stream, {
+      pcmTapRef.current = await startPcmStreamCapture(stream, {
         chunkSeconds: 3.5,
         onChunk: async ({ blob, chunkIndex, startSeconds, endSeconds }) => {
           try {

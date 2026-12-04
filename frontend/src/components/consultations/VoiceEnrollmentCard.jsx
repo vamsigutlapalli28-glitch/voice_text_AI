@@ -90,7 +90,7 @@ export default function VoiceEnrollmentCard({ onStatusChange = null }) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
-      pcmCaptureRef.current = startPcmStreamCapture(stream);
+      pcmCaptureRef.current = await startPcmStreamCapture(stream);
       setSecondsElapsed(0);
       setRecording(true);
 

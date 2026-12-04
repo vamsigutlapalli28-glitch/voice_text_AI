@@ -765,3 +765,51 @@ def test_speechbrain_voxceleb_resolution_and_prod_cors_origins() -> None:
     assert diag["voice_model_cache_ready"] is True
 
 
+def test_cors_preflight_401_and_authenticated_voice_and_consultation_routes(tmp_path: Path) -> None:
+    """Verify OPTIONS preflight and authenticated GET/POST routes carry expected CORS headers and status codes."""
+    _engine, SessionLocal = _create_isolated_db(tmp_path)
+    _setup_test_app(
+        tmp_path,
+        SessionLocal,
+        gemini_client=_build_fake_gemini_client(),
+        extractor=DeterministicFrequencyExtractor(),
+    )
+    origin = "http://localhost:5173"
+
+    try:
+        with TestClient(app) as client:
+            for method, path in (
+                ("POST", "/api/voice-profile/enroll"),
+                ("GET", "/api/voice-profile/me"),
+                ("GET", "/api/consultations"),
+            ):
+                opt = client.options(
+                    path,
+                    headers={
+                        "Origin": origin,
+                        "Access-Control-Request-Method": method,
+                        "Access-Control-Request-Headers": "authorization,content-type",
+                    },
+                )
+                assert opt.status_code == 200, f"OPTIONS {path} failed: {opt.status_code}"
+                assert opt.headers.get("access-control-allow-origin") == origin
+
+            # Unauthenticated calls return 401 WITH CORS headers
+            unauth = client.get("/api/voice-profile/me", headers={"Origin": origin})
+            assert unauth.status_code == 401
+            assert unauth.headers.get("access-control-allow-origin") == origin
+
+            # Authenticated doctor calls return 200 WITH CORS headers
+            dr = _register_and_auth(client, name="Dr. Cors", email="cors@clinic.org", role="doctor")
+            me = client.get("/api/voice-profile/me", headers={**dr["headers"], "Origin": origin})
+            assert me.status_code == 200
+            assert me.headers.get("access-control-allow-origin") == origin
+
+            cons = client.get("/api/consultations", headers={**dr["headers"], "Origin": origin})
+            assert cons.status_code == 200
+            assert cons.headers.get("access-control-allow-origin") == origin
+    finally:
+        app.dependency_overrides.clear()
+
+
+

@@ -50,6 +50,23 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const reqUrl = String(error?.config?.url || '');
+    if (
+      status === 401 &&
+      !reqUrl.includes('/api/auth/login') &&
+      !reqUrl.includes('/api/auth/register') &&
+      typeof window !== 'undefined'
+    ) {
+      window.dispatchEvent(new CustomEvent('voicetext:unauthorized'));
+    }
+    return Promise.reject(error);
+  }
+);
+
 export async function fetchHealth() {
   const response = await apiClient.get('/api/health');
   return response.data;

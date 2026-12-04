@@ -1,9 +1,12 @@
-"""Build-time verification script for Render to fail fast if SpeechBrain/PyTorch voice dependencies are broken."""
+"""Build-time verification (and optional VoxCeleb model pre-fetch) for Render."""
 
+import os
+from pathlib import Path
 import sys
 
 
 def verify_voice_runtime() -> int:
+    prefetch = "--prefetch-model" in sys.argv[1:]
     print(f"Python runtime: {sys.version.split()[0]}")
     if sys.version_info >= (3, 14) or sys.version_info < (3, 11):
         print(
@@ -21,7 +24,7 @@ def verify_voice_runtime() -> int:
         import scipy
         import soundfile
         import speechbrain
-        from speechbrain.inference.speaker import EncoderClassifier  # noqa: F401
+        from speechbrain.inference.speaker import EncoderClassifier
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR: Missing or incompatible voice ML dependency: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
@@ -35,6 +38,21 @@ def verify_voice_runtime() -> int:
         f"speechbrain={speechbrain.__version__} | huggingface_hub={huggingface_hub.__version__} | "
         f"numpy={numpy.__version__} | scipy={scipy.__version__} | soundfile={soundfile.__version__}"
     )
+
+    if prefetch:
+        source = os.environ.get("SPEECHBRAIN_MODEL_SOURCE", "speechbrain/spkrec-ecapa-voxceleb").strip()
+        if source == "speechbrain/spkrec-ecapa-tdnn":
+            source = "speechbrain/spkrec-ecapa-voxceleb"
+        savedir = Path(os.environ.get("SPEECHBRAIN_SAVEDIR", "pretrained_models/spkrec-ecapa-voxceleb"))
+        savedir.mkdir(parents=True, exist_ok=True)
+        print(f"Pre-fetching SpeechBrain model '{source}' into '{savedir}'...")
+        EncoderClassifier.from_hparams(
+            source=source,
+            savedir=str(savedir),
+            run_opts={"device": "cpu"},
+        )
+        print("SpeechBrain VoxCeleb weights cached successfully.")
+
     return 0
 
 

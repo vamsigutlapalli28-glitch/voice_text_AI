@@ -131,52 +131,74 @@ def _error_payload(status_code: int, error_code: str, detail: object) -> dict:
     }
 
 
+def _apply_cors_on_error(request: Request, response: JSONResponse) -> JSONResponse:
+    """Ensure error responses preserve allowed CORS headers even outside standard middleware flow."""
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if origin and origin in settings.cors_origins_list:
+        response.headers.setdefault("Access-Control-Allow-Origin", origin)
+        response.headers.setdefault("Access-Control-Allow-Credentials", "true")
+        response.headers.setdefault("Vary", "Origin")
+    return response
+
+
 @app.exception_handler(StarletteHTTPException)
-async def http_exception_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     """Return structured JSON for HTTP exceptions."""
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=_error_payload(exc.status_code, f"HTTP_{exc.status_code}", exc.detail),
+    return _apply_cors_on_error(
+        request,
+        JSONResponse(
+            status_code=exc.status_code,
+            content=_error_payload(exc.status_code, f"HTTP_{exc.status_code}", exc.detail),
+        ),
     )
 
 
 @app.exception_handler(RequestValidationError)
-async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """Return structured JSON for Pydantic/FastAPI input validation failures."""
-    return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        content=_error_payload(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "VALIDATION_ERROR",
-            jsonable_encoder(exc.errors()),
+    return _apply_cors_on_error(
+        request,
+        JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content=_error_payload(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "VALIDATION_ERROR",
+                jsonable_encoder(exc.errors()),
+            ),
         ),
     )
 
 
 @app.exception_handler(SQLAlchemyError)
-async def database_exception_handler(_request: Request, exc: SQLAlchemyError) -> JSONResponse:
+async def database_exception_handler(request: Request, exc: SQLAlchemyError) -> JSONResponse:
     """Handle database connectivity or query errors safely without leaking DSNs."""
     logger.error("Database error: %s", type(exc).__name__)
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content=_error_payload(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "DATABASE_UNAVAILABLE",
-            "Database service is currently unavailable. Please verify PostgreSQL is running and configured.",
+    return _apply_cors_on_error(
+        request,
+        JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=_error_payload(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "DATABASE_UNAVAILABLE",
+                "Database service is currently unavailable. Please verify PostgreSQL is running and configured.",
+            ),
         ),
     )
 
 
 @app.exception_handler(Exception)
-async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Log unexpected server errors safely without leaking internal details."""
     logger.exception("Unhandled server error: %s", exc)
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content=_error_payload(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "INTERNAL_SERVER_ERROR",
-            "An unexpected internal error occurred.",
+    return _apply_cors_on_error(
+        request,
+        JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=_error_payload(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "INTERNAL_SERVER_ERROR",
+                "An unexpected internal error occurred.",
+            ),
         ),
     )
 

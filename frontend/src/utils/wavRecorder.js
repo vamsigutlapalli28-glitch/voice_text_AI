@@ -1,10 +1,26 @@
 /**
  * Encode Float32 PCM audio samples into a 16kHz mono 16-bit PCM WAV Blob
  * and optionally tap an active MediaStream into periodic 16kHz PCM WAV slices
- * without ever stopping or restarting MediaRecorder.
+ * using modern AudioWorkletNode (with ScriptProcessorNode fallback only if AudioWorklet is unsupported).
  */
 
 const TARGET_RATE = 16000;
+
+const PCM_CAPTURE_WORKLET_SOURCE = `
+class VoiceTextPcmCaptureProcessor extends AudioWorkletProcessor {
+  process(inputs) {
+    const input = inputs[0];
+    if (input && input[0] && input[0].length > 0) {
+      const channel = input[0];
+      const copy = new Float32Array(channel.length);
+      copy.set(channel);
+      this.port.postMessage(copy, [copy.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('voicetext-pcm-capture', VoiceTextPcmCaptureProcessor);
+`;
 
 export function downsampleFloat32(samples, inputRate, outputRate = TARGET_RATE) {
   if (!samples || !samples.length) return new Float32Array(0);
@@ -61,15 +77,20 @@ export function encodePcmToWavBlob(floatSamples, sampleRate = TARGET_RATE) {
  * Capture raw PCM from a user microphone stream either as one complete 16kHz WAV recording
  * or emitting periodic slice Blobs every `chunkSeconds` while recording runs seamlessly.
  */
-export function startPcmStreamCapture(stream, { chunkSeconds = 3.5, onChunk = null } = {}) {
+export async function startPcmStreamCapture(stream, { chunkSeconds = 3.5, onChunk = null } = {}) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
     throw new Error('Web Audio API is not supported in this browser.');
   }
 
   const audioCtx = new AudioCtx();
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume().catch(() => {});
+  }
+
   const source = audioCtx.createMediaStreamSource(stream);
-  const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+  const silentSink = audioCtx.createGain();
+  silentSink.gain.value = 0;
 
   const allFrames = [];
   let sliceFrames = [];
@@ -78,10 +99,7 @@ export function startPcmStreamCapture(stream, { chunkSeconds = 3.5, onChunk = nu
   let elapsedCursor = 0;
   const sliceThreshold = Math.round(audioCtx.sampleRate * chunkSeconds);
 
-  processor.onaudioprocess = (event) => {
-    const channelData = event.inputBuffer.getChannelData(0);
-    const copy = new Float32Array(channelData.length);
-    copy.set(channelData);
+  const handlePcmBlock = (copy) => {
     allFrames.push(copy);
 
     if (onChunk) {
@@ -110,16 +128,55 @@ export function startPcmStreamCapture(stream, { chunkSeconds = 3.5, onChunk = nu
     }
   };
 
-  source.connect(processor);
-  processor.connect(audioCtx.destination);
+  let captureNode = null;
+  let workletUrl = null;
+
+  if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+    const workletBlob = new Blob([PCM_CAPTURE_WORKLET_SOURCE], { type: 'application/javascript' });
+    workletUrl = URL.createObjectURL(workletBlob);
+    await audioCtx.audioWorklet.addModule(workletUrl);
+    captureNode = new AudioWorkletNode(audioCtx, 'voicetext-pcm-capture', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      channelCount: 1,
+    });
+    captureNode.port.onmessage = (event) => {
+      if (event.data instanceof Float32Array && event.data.length > 0) {
+        handlePcmBlock(event.data);
+      }
+    };
+  } else if (typeof audioCtx.createScriptProcessor === 'function') {
+    captureNode = audioCtx.createScriptProcessor(4096, 1, 1);
+    captureNode.onaudioprocess = (event) => {
+      const channelData = event.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(channelData.length);
+      copy.set(channelData);
+      handlePcmBlock(copy);
+    };
+  } else {
+    audioCtx.close().catch(() => {});
+    throw new Error('Browser audio capture worklet is unavailable.');
+  }
+
+  source.connect(captureNode);
+  captureNode.connect(silentSink);
+  silentSink.connect(audioCtx.destination);
 
   return {
     stopAndGetFullWav() {
       try {
-        processor.disconnect();
+        if (captureNode?.port) {
+          captureNode.port.onmessage = null;
+        }
+        captureNode?.disconnect();
+        silentSink.disconnect();
         source.disconnect();
       } catch {
         // Ignore teardown race errors
+      }
+      if (workletUrl) {
+        URL.revokeObjectURL(workletUrl);
+        workletUrl = null;
       }
       const inputRate = audioCtx.sampleRate;
       audioCtx.close().catch(() => {});

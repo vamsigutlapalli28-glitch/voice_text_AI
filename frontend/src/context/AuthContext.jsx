@@ -69,6 +69,18 @@ export function AuthProvider({ children }) {
     };
   }, [token]);
 
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      verifiedTokenRef.current = '';
+      setStoredToken('');
+      setToken('');
+      setUser(null);
+      setLoading(false);
+    };
+    window.addEventListener('voicetext:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('voicetext:unauthorized', handleUnauthorized);
+  }, []);
+
   const login = useCallback(async (credentials) => {
     const data = await loginAccount(credentials);
     verifiedTokenRef.current = data.access_token;

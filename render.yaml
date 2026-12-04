@@ -15,7 +15,7 @@ services:
     buildCommand: >-
       pip install --no-cache-dir -r requirements.txt &&
       pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-voice.txt &&
-      python verify_voice_deps.py
+      python verify_voice_deps.py --prefetch-model
     startCommand: alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
@@ -63,3 +63,17 @@ services:
         value: "0.68"
       - key: VOICE_UNCERTAIN_THRESHOLD
         value: "0.56"
+
+  - type: web
+    name: voicetext-ai-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://voice-text-ai-dh6i.onrender.com
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

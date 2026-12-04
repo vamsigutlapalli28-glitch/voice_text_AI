@@ -2,6 +2,7 @@
 
 import base64
 from dataclasses import dataclass
+import gc
 import hashlib
 import io
 import json
@@ -529,6 +530,11 @@ class SpeechBrainEcapaExtractor:
                 ) from exc
 
             try:
+                torch.set_num_threads(1)
+            except Exception:  # noqa: BLE001
+                pass
+
+            try:
                 self.savedir.mkdir(parents=True, exist_ok=True)
                 classifier = EncoderClassifier.from_hparams(
                     source=self.model_name,
@@ -536,6 +542,7 @@ class SpeechBrainEcapaExtractor:
                     run_opts={"device": "cpu"},
                 )
                 classifier.eval()
+                gc.collect()
             except Exception as exc:  # noqa: BLE001
                 safe_msg = str(exc).replace("\n", " ")[:180]
                 err = f"{type(exc).__name__}: {safe_msg}" if safe_msg else type(exc).__name__
@@ -561,7 +568,7 @@ class SpeechBrainEcapaExtractor:
         samples: Sequence[float],
         sample_rate: int = TARGET_SAMPLE_RATE,
     ) -> ExtractedVoiceEmbedding:
-        """Run SpeechBrain ECAPA-TDNN encode_batch and return L2-normalized vector."""
+        """Run CPU SpeechBrain ECAPA-TDNN inference in memory-bounded 4s windows and L2-normalize."""
         try:
             import torch
         except Exception as exc:  # noqa: BLE001
@@ -576,20 +583,46 @@ class SpeechBrainEcapaExtractor:
         if not samples:
             raise AudioQualityError("Empty audio buffer passed to voice embedding extractor.")
 
+        window_samples = TARGET_SAMPLE_RATE * 4  # 4s windows keep peak ECAPA activation RAM low on Render
+        step_samples = TARGET_SAMPLE_RATE * 3
+        chunks: List[Sequence[float]] = []
+        if len(samples) <= window_samples:
+            chunks.append(samples)
+        else:
+            pos = 0
+            while pos < len(samples):
+                end = min(len(samples), pos + window_samples)
+                seg = samples[pos:end]
+                if len(seg) >= TARGET_SAMPLE_RATE:
+                    chunks.append(seg)
+                if end >= len(samples):
+                    break
+                pos += step_samples
+
         try:
-            tensor = torch.tensor(list(samples), dtype=torch.float32).unsqueeze(0)
-            with torch.no_grad():
-                emb = classifier.encode_batch(tensor)
-            flat = emb.squeeze().detach().cpu().tolist()
+            vectors: List[List[float]] = []
+            with torch.inference_mode():
+                for chunk in chunks:
+                    tensor = torch.tensor(list(chunk), dtype=torch.float32).unsqueeze(0)
+                    emb = classifier.encode_batch(tensor)
+                    flat = emb.squeeze().detach().cpu().tolist()
+                    if isinstance(flat, float):
+                        flat = [flat]
+                    vectors.append(normalize_vector([float(v) for v in flat]))
+            del chunks
+            gc.collect()
         except Exception as exc:  # noqa: BLE001
             logger.warning("SpeechBrain encode_batch failed: %s", type(exc).__name__)
             raise VoiceModelUnavailableError(
                 f"SpeechBrain speaker inference failed ({type(exc).__name__})."
             ) from exc
 
-        if isinstance(flat, float):
-            flat = [flat]
-        normalized = normalize_vector([float(v) for v in flat])
+        if len(vectors) == 1:
+            averaged = vectors[0]
+        else:
+            dim = len(vectors[0])
+            averaged = [sum(vec[i] for vec in vectors) / float(len(vectors)) for i in range(dim)]
+        normalized = normalize_vector(averaged)
         return ExtractedVoiceEmbedding(
             vector=normalized,
             model_name=self.model_name,

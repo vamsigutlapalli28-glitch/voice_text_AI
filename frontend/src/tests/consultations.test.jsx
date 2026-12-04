@@ -11,6 +11,7 @@ vi.mock('../services/api.js', async () => {
   const actual = await vi.importActual('../services/api.js');
   return {
     ...actual,
+    fetchCurrentUser: vi.fn(),
     fetchHealth: vi.fn().mockResolvedValue({
       status: 'healthy',
       default_model: 'gemini-3.5-transcribe',
@@ -27,8 +28,8 @@ vi.mock('../services/api.js', async () => {
     fetchMyVoiceProfile: vi.fn().mockResolvedValue({
       enrolled: true,
       status: 'active',
-      model_name: 'speechbrain/spkrec-ecapa-tdnn',
-      model_version: 'ecapa-tdnn-v1',
+      model_name: 'speechbrain/spkrec-ecapa-voxceleb',
+      model_version: 'ecapa-voxceleb-v1',
       duration_seconds: 12.0,
       snr_db: 18.2,
       quality_score: 0.94,
@@ -113,19 +114,18 @@ vi.mock('../services/api.js', async () => {
 });
 
 function setSessionUser(role = 'doctor') {
-  localStorage.setItem('voicetext_token', 'test-jwt');
-  localStorage.setItem(
-    'voicetext_user',
-    JSON.stringify({
-      id: role === 'doctor' ? 1 : 99,
-      name: role === 'doctor' ? 'Dr. Priya' : 'Rahul Sharma',
-      email: role === 'doctor' ? 'priya@clinic.org' : 'rahul@patient.org',
-      role,
-      preferred_language: 'en',
-      theme_preference: 'dark-navy',
-      default_model: 'gemini-3.5-transcribe',
-    })
-  );
+  const userObj = {
+    id: role === 'doctor' ? 1 : 99,
+    name: role === 'doctor' ? 'Dr. Priya' : 'Rahul Sharma',
+    email: role === 'doctor' ? 'priya@clinic.org' : 'rahul@patient.org',
+    role,
+    preferred_language: 'en',
+    theme_preference: 'dark-navy',
+    default_model: 'gemini-3.5-transcribe',
+  };
+  localStorage.setItem('voicetext_access_token', 'test-jwt');
+  localStorage.setItem('voicetext_user', JSON.stringify(userObj));
+  apiService.fetchCurrentUser.mockResolvedValue(userObj);
 }
 
 describe('Doctor-Patient Consultation & Voice Profile UI', () => {
